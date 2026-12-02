@@ -2975,7 +2975,24 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
                                 now = Stopwatch.GetTimestamp();
                                 elapsedSec = (now - lastTicks) / ticksPerSecond;
                                 fifoSamples -= elapsedSec * TxDacSampleRate;
-                                if (fifoSamples < 0.0) fifoSamples = 0.0;
+                                if (fifoSamples < 0.0)
+                                {
+                                    // A pacing wait that overslept past the whole
+                                    // FIFO is an underrun too; it used to be
+                                    // clamped away uncounted (an 11.6 ms Sleep(1)
+                                    // on 2026-12-02 went out as a 4.4 ms hold
+                                    // with modeledUnderruns=0).
+                                    if (primedEpoch == phaseEpoch)
+                                    {
+                                        Interlocked.Increment(ref _txIqUnderruns);
+                                        diagnosticUnderrunEvents++;
+                                        double deficitMs = -fifoSamples * 1000 / TxDacSampleRate;
+                                        diagnosticUnderrunMsMax = Math.Max(diagnosticUnderrunMsMax, deficitMs);
+                                        if (diagnosticFirstUnderrunAgeMs < 0)
+                                            diagnosticFirstUnderrunAgeMs = (now - diagnosticEpochStarted) * 1000 / ticksPerSecond;
+                                    }
+                                    fifoSamples = 0.0;
+                                }
                                 lastTicks = now;
                             }
                             while (TxFifoPacing.ShouldWait(fifoSamples, TxFifoTargetSamples, waits, strictPacing));
