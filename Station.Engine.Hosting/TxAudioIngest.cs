@@ -1018,7 +1018,9 @@ public sealed class TxAudioIngest : IDisposable
         // least one mic frame) so delayed capture/browser frames remain
         // eligible, reserving the rest for the WDSP flush and transport drain.
         var plan = PlanVoiceTail(tailDelayMs, _voiceDspLatencyMs(), blockSize, _voiceRadioFifoGuardMs());
-        int settleMs = plan.SettleMs;
+        MicBlockSource lastSource;
+        lock (_sync) lastSource = _accumulatorSource;
+        int settleMs = VoiceTailSettleMs(plan, lastSource);
         _voiceTailWait(settleMs, shouldAbort);
         if (shouldAbort?.Invoke() == true) return VoiceTailGaveUp("aborted after settle");
 
@@ -1439,6 +1441,18 @@ public sealed class TxAudioIngest : IDisposable
         return new VoiceTailPlan(settleMs, latencyMs, minFlushBlocks, maxFlushBlocks,
             Math.Clamp(radioFifoGuardMs, 0, 200));
     }
+
+    /// <summary>
+    /// How long the release keeps ingress open before flushing TXA. A live mic
+    /// can still deliver a late frame, so it gets <see cref="VoiceTailPlan.SettleMs"/>.
+    /// A TCI client sends no audio once it unkeys (TX_CHRONO goes only to the
+    /// session that is the TX source), so for TCI the settle is dead air: the
+    /// transport runs dry before the flush starts. That was a ~40 ms hold, a
+    /// bare carrier, about 240 ms before the end of every TCI voice-mode over
+    /// whose last block left less than the 33 ms settle queued (2026-12-02).
+    /// </summary>
+    internal static int VoiceTailSettleMs(VoiceTailPlan plan, MicBlockSource lastSource) =>
+        lastSource == MicBlockSource.Tci ? 0 : plan.SettleMs;
 
     /// <summary>Sleep <paramref name="ms"/>, returning early (within
     /// <see cref="TailAbortPollMs"/>) once <paramref name="shouldAbort"/> fires.</summary>
