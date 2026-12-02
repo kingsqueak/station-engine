@@ -2698,8 +2698,14 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
         }
     }
 
+    private long _txIqLeadRearmsLogged;
+
     private void ResetTxIq()
     {
+        long rearms = Interlocked.Read(ref _txIqLeadRearms);
+        long newRearms = rearms - Interlocked.Exchange(ref _txIqLeadRearmsLogged, rearms);
+        if (newRearms > 0)
+            _log.LogInformation("p2.tx.leadRearms count={Count} total={Total}", newRearms, rearms);
         Interlocked.Increment(ref _txIqTimingEpoch);
         Interlocked.Exchange(ref _txIqSocketMaxTicks, 0);
         lock (_txIqGate)
@@ -2811,6 +2817,11 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
     /// <summary>Times the modeled radio TX FIFO ran dry mid-over.</summary>
     public long TxIqUnderruns => Interlocked.Read(ref _txIqUnderruns);
 
+    /// <summary>Times a timing-exact stream took its startup lead again after
+    /// running dry for want of input.</summary>
+    public long TxIqLeadRearms => Interlocked.Read(ref _txIqLeadRearms);
+    private long _txIqLeadRearms;
+
     private void DecrementTxIqQueuedPacketsIfPositive()
     {
         while (true)
@@ -2905,6 +2916,9 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
             while (!ct.IsCancellationRequested)
             {
                 long phaseStarted = Stopwatch.GetTimestamp();
+                // Empty before the wait: if the radio runs dry now, it is
+                // because audio came in late, not because this thread stalled.
+                bool inputStarved = !reader.TryPeek(out _);
                 if (!WaitForTxIqPacket(ct)) break;
                 long phaseEpoch = Interlocked.Read(ref _txIqTimingEpoch);
                 sendTiming.RecordPhase(TxIqSendTiming.Phase.Input, Stopwatch.GetTimestamp() - phaseStarted, phaseEpoch);
@@ -2955,6 +2969,30 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
                                 diagnosticUnderrunMsMax = Math.Max(diagnosticUnderrunMsMax, deficitMs);
                                 if (diagnosticFirstUnderrunAgeMs < 0)
                                     diagnosticFirstUnderrunAgeMs = (now - diagnosticEpochStarted) * 1000 / ticksPerSecond;
+
+                                // A timing-exact stream that ran dry for want of
+                                // input has lost its startup lead: playout is now
+                                // anchored to this late block, so the next block
+                                // that is a little later runs it dry again (each
+                                // forced underrun on the air was followed by two
+                                // ~5 ms holds). Take the lead again before this
+                                // packet: one longer gap instead of a run of them.
+                                if (inputStarved
+                                    && (TxIqTimingExact || _txIqTimingExactTailQueued)
+                                    && _moxOn
+                                    && Interlocked.Read(ref _txIqStartupDrainEpoch) != phaseEpoch)
+                                {
+                                    long until = now + (long)(TxIqStartupBuffer.TimingExactLeadMs * ticksPerSecond / 1000);
+                                    while (Stopwatch.GetTimestamp() < until
+                                           && !ct.IsCancellationRequested
+                                           && Interlocked.Read(ref _txIqTimingEpoch) == phaseEpoch
+                                           && Interlocked.Read(ref _txIqStartupDrainEpoch) != phaseEpoch)
+                                    {
+                                        pacingWait.WaitOneMillisecond();
+                                    }
+                                    Interlocked.Increment(ref _txIqLeadRearms);
+                                    now = Stopwatch.GetTimestamp();
+                                }
                             }
                             fifoSamples = 0.0;
                         }

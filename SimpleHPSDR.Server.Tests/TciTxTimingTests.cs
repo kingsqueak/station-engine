@@ -103,7 +103,8 @@ public class TciTxTimingTests(ITestOutputHelper output)
         double LastUnderrunMs);
 
     private static SimResult Simulate(Scheduler scheduler, int leadMs, double wakeJitterMs,
-        double replyMinMs, double replyMaxMs, int seed, double seconds = 30)
+        double replyMinMs, double replyMaxMs, int seed, double seconds = 30,
+        double skipAtMs = -1, int skipChronos = 0, bool rearmLead = false)
     {
         const double dt = 0.05;               // ms
         const double blockMs = 2048 / 48.0;   // 42.667 ms of audio per chrono
@@ -129,7 +130,8 @@ public class TciTxTimingTests(ITestOutputHelper output)
         double? playStart = null;
         bool empty = false;
         double deficit = 0, deficitMax = 0, lateMax = 0, lastUnderrun = -1;
-        int underruns = 0, chronos = 0;
+        int underruns = 0, chronos = 0, toSkip = 0;
+        bool skipArmed = skipAtMs >= 0;
 
         for (double now = 0; now < seconds * 1000; now += dt)
         {
@@ -139,7 +141,13 @@ public class TciTxTimingTests(ITestOutputHelper output)
                 arrivals.RemoveAt(i);
                 buffered += blockMs;
                 playStart ??= now + leadMs;
-                if (empty) { deficitMax = Math.Max(deficitMax, deficit); empty = false; }
+                if (empty)
+                {
+                    deficitMax = Math.Max(deficitMax, deficit);
+                    empty = false;
+                    // Protocol2Client: ran dry for want of input -> take the lead again.
+                    if (rearmLead) playStart = now + leadMs;
+                }
             }
 
             if (playStart is { } ps && now >= ps)
@@ -170,7 +178,9 @@ public class TciTxTimingTests(ITestOutputHelper output)
                 long due = last + Spacing;
                 if (!TciServer.TryAdvanceTxChrono(nowTicks, backlog, ref last)) break;
                 lateMax = Math.Max(lateMax, (nowTicks - due) * 1000.0 / Freq);
-                arrivals.Add(now + replyMinMs + rng.NextDouble() * (replyMaxMs - replyMinMs));
+                if (skipArmed && now >= skipAtMs) { skipArmed = false; toSkip = skipChronos; }
+                if (toSkip > 0) toSkip--; // the client ignores this one
+                else arrivals.Add(now + replyMinMs + rng.NextDouble() * (replyMaxMs - replyMinMs));
                 sent++;
                 chronos++;
             }
@@ -227,6 +237,29 @@ public class TciTxTimingTests(ITestOutputHelper output)
         Assert.Equal(0, r.Underruns);
         // Still exactly real time: 30 s / 42.667 ms.
         Assert.InRange(r.Chronos, 703 - 1, 703 + 1);
+    }
+
+    [Fact]
+    public void Simulation_AfterAClientStall_RearmingTheLeadLeavesOneGap()
+    {
+        // The client ignores three chronos (as on the air on 2026-12-02):
+        // one long underrun is unavoidable. Without re-arming, playout is then
+        // anchored to the late block and the next slightly later ones run dry
+        // too; the air showed two ~5 ms holds after each forced one.
+        int followOnsWithout = 0, followOnsWith = 0;
+        for (int seed = 10; seed < 30; seed++)
+        {
+            var without = Simulate(Scheduler.DuePump, TxIqStartupBuffer.TimingExactLeadMs, 2.0, 0.5, 2.5, seed,
+                seconds: 10, skipAtMs: 3000, skipChronos: 3, rearmLead: false);
+            var with = Simulate(Scheduler.DuePump, TxIqStartupBuffer.TimingExactLeadMs, 2.0, 0.5, 2.5, seed,
+                seconds: 10, skipAtMs: 3000, skipChronos: 3, rearmLead: true);
+            Assert.True(without.Underruns >= 1 && with.Underruns >= 1, "the stall itself must run dry");
+            followOnsWithout += without.Underruns - 1;
+            followOnsWith += with.Underruns - 1;
+        }
+        output.WriteLine($"follow-on underruns over 20 stalls: without re-arm {followOnsWithout}, with {followOnsWith}");
+        Assert.True(followOnsWithout > 0);
+        Assert.Equal(0, followOnsWith);
     }
 
     // --- Real thread -----------------------------------------------------------
