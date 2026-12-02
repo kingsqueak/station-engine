@@ -51,4 +51,14 @@ public class TciTxTailTests
         }
         return dry;
     }
+
+    [Theory]
+    [InlineData(true, false, true)]   // voice mode, mic
+    [InlineData(true, true, true)]    // voice mode, TCI
+    [InlineData(false, true, true)]   // DIGU, TCI: was a plain hold (held carrier)
+    [InlineData(false, false, false)] // DIGU, other sources keep the hold
+    public void ReleaseFlushesTxa(bool voiceMode, bool fromTci, bool flushes)
+    {
+        Assert.Equal(flushes, TxService.UsesTxaReleaseFlush(voiceMode, fromTci));
+    }
 }

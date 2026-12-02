@@ -1451,6 +1451,9 @@ public sealed class TxAudioIngest : IDisposable
     /// bare carrier, about 240 ms before the end of every TCI voice-mode over
     /// whose last block left less than the 33 ms settle queued (2026-12-02).
     /// </summary>
+    /// <summary>True when the last block that entered TXA came from a TCI client.</summary>
+    internal bool LastAudioFromTci { get { lock (_sync) return _accumulatorSource == MicBlockSource.Tci; } }
+
     internal static int VoiceTailSettleMs(VoiceTailPlan plan, MicBlockSource lastSource) =>
         lastSource == MicBlockSource.Tci ? 0 : plan.SettleMs;
 

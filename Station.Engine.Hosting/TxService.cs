@@ -944,7 +944,15 @@ public sealed class TxService
         {
             try
             {
-                if (IsVoiceTxMode(state.Mode))
+                // A TCI client in a digital mode gets the same flush: it sends
+                // nothing after it unkeys, so a plain hold left whatever was
+                // still in TXA unsent and the radio repeating its last IQ word,
+                // a full-power carrier on the dial frequency until the wire
+                // dropped (~70 ms on 2026-12-02 when the audio ended at
+                // unkey). The flush clocks silence through TXA, so the radio
+                // ends on zeros; trailing silence from the client (WSJT-X)
+                // shortens it to about a block.
+                if (UsesTxaReleaseFlush(IsVoiceTxMode(state.Mode), _pipeline.IsTxAudioFromTci))
                 {
                     // If the drain gives up part way, hold only what's left of the
                     // configured tail: holding all of it again on top of the time
@@ -962,14 +970,19 @@ public sealed class TxService
                 }
                 else
                 {
-                    // Timing-exact digital modes keep their configured wire
-                    // hold without clocking synthetic voice audio through TXA.
+                    // Other digital sources keep their configured wire hold
+                    // without clocking synthetic audio through TXA.
                     HoldTailDelayUnlessAborted(tailMs);
                 }
             }
             catch (Exception ex) { _log.LogWarning(ex, "tx.tail.voice.failed"); }
         }
     }
+
+    /// <summary>Whether the release tail flushes TXA (voice modes, and TCI
+    /// audio in any mode) rather than only holding the wire.</summary>
+    internal static bool UsesTxaReleaseFlush(bool voiceMode, bool audioFromTci) =>
+        voiceMode || audioFromTci;
 
     private void HoldTailDelayUnlessAborted(int tailMs)
     {

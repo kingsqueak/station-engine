@@ -2297,6 +2297,9 @@ public partial class DspPipelineService : BackgroundService,
     /// instead. An RX owner on another receiver does not make this true.</summary>
     public bool IsFreeDvActive => _txAudioModem.Active;
 
+    /// <summary>True when the last TX audio block came from a TCI client.</summary>
+    public virtual bool IsTxAudioFromTci => ResolveTxIngest()?.LastAudioFromTci ?? false;
+
     /// <summary>TX-gated modem. Injected into <see cref="TxAudioIngest"/> only.</summary>
     public IAudioModemPort TxAudioModem => _txAudioModem;
 
