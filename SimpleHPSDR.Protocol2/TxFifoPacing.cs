@@ -13,8 +13,8 @@ namespace SimpleHPSDR.Protocol2;
 /// overs on 2026-12-02 logged fifoModel 2,300-4,000 samples (12-21 ms) against
 /// the 1,250 target, while the carrier on the air had dropouts and phase jumps
 /// the model did not see. Timing-exact streams (TCI, digital modes) queue whole
-/// 42.667 ms blocks, so they wait until the model is back at the target: the
-/// radio then holds what pihpsdr's target gives it and the rest of the block,
+/// 42.667 ms blocks, so they wait until the model is back at their target
+/// (3,000 samples, below the ~4,096 the radio holds) and the rest of the block,
 /// with its startup lead, waits host-side. Voice keeps its one wait per packet.
 /// </remarks>
 internal static class TxFifoPacing

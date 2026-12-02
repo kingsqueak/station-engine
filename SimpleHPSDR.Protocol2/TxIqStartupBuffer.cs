@@ -9,7 +9,7 @@ namespace SimpleHPSDR.Protocol2;
 // arrives in whole blocks on request (TX_CHRONO, 42.667 ms), and the playout
 // is anchored to the first block: without a lead, any later block that
 // arrives even slightly later than the first one, relative to the schedule,
-// runs the ~6.5 ms radio FIFO dry, which goes out as a dropout and a carrier
+// runs the radio FIFO dry, which goes out as a dropout and a carrier
 // phase jump. The lead is the tolerance for that lateness (chrono wake-up,
 // client reply, WDSP), and it is latency added once at key-up.
 internal sealed class TxIqStartupBuffer

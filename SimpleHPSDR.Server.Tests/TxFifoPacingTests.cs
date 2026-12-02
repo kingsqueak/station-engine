@@ -12,7 +12,11 @@ namespace SimpleHPSDR.Server.Tests;
 /// </summary>
 public class TxFifoPacingTests(ITestOutputHelper output)
 {
-    private const double Target = 1250;     // Protocol2Client.TxFifoTargetSamples
+    private const double VoiceTarget = 1250;        // Protocol2Client.TxFifoTargetSamples
+    private const double TimingExactTarget = 3000;  // Protocol2Client.TxFifoTimingExactTargetSamples
+    // An Anan 7000DLE's TX FIFO, measured on the air 2026-12-02: a strict target
+    // of 3,500 lost nothing on a refill, 4,500 and 6,000 lost ~4,100 short.
+    private const double RadioFifoCapacity = 4096;
     private const double Rate = 192_000;
     private const int PacketSamples = 240;
 
@@ -20,6 +24,12 @@ public class TxFifoPacingTests(ITestOutputHelper output)
     /// (8,192 samples = 34.13 packets each, every 42.667 ms). The sender starts
     /// <paramref name="leadMs"/> after the first block, as TxIqStartupBuffer holds it.</summary>
     private static (double PeakFifo, int Underruns) Run(bool strict, int seed, int blocks = 200, double leadMs = 20)
+    {
+        double Target = strict ? TimingExactTarget : VoiceTarget;
+        return RunAt(strict, Target, seed, blocks, leadMs);
+    }
+
+    private static (double PeakFifo, int Underruns) RunAt(bool strict, double Target, int seed, int blocks, double leadMs)
     {
         double carry = 0;
         var rng = new Random(seed);
@@ -73,8 +83,9 @@ public class TxFifoPacingTests(ITestOutputHelper output)
     {
         var (peak, _) = Run(strict: false, seed: 1);
         output.WriteLine($"one wait per packet: peak fifoModel={peak:F0}");
-        // What the 2026-12-02 logs showed: 2,300-4,000 against a 1,250 target.
-        Assert.True(peak > 2000, $"peak {peak:F0}");
+        // What the 2026-12-02 logs showed: 2,300-4,000 against a 1,250 target,
+        // at times past what the radio holds (lost packets on the air).
+        Assert.True(peak > RadioFifoCapacity, $"peak {peak:F0}");
     }
 
     [Fact]
@@ -82,13 +93,15 @@ public class TxFifoPacingTests(ITestOutputHelper output)
     {
         var (peak, underruns) = Run(strict: true, seed: 1);
         output.WriteLine($"strict: peak fifoModel={peak:F0} underruns={underruns}");
-        Assert.True(peak <= Target + PacketSamples, $"peak {peak:F0}");
+        Assert.True(peak <= TimingExactTarget + PacketSamples, $"peak {peak:F0}");
+        Assert.True(peak < RadioFifoCapacity - 500, $"peak {peak:F0} too close to the radio's FIFO");
         Assert.Equal(0, underruns);
     }
 
     [Fact]
     public void ShouldWait_Rules()
     {
+        const double Target = VoiceTarget;
         Assert.False(TxFifoPacing.ShouldWait(Target, Target, 0, strict: true));
         Assert.True(TxFifoPacing.ShouldWait(Target + 1, Target, 0, strict: false));
         Assert.False(TxFifoPacing.ShouldWait(Target + 1, Target, 1, strict: false));

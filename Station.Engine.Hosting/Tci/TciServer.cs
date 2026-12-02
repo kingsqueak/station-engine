@@ -688,9 +688,10 @@ public sealed class TciServer : IHostedService, IDisposable
     {
         // WDSP consumes TCI input synchronously; its counter does not measure
         // IQ still waiting for the radio. Stop requesting at one queued block.
-        // The P2 sender pulls ~5 packets into its radio-FIFO model at once,
-        // so one in-flight chunk reads ~1700 samples and normal pacing
-        // continues; the gate engages only once more than a chunk piles up.
+        // The P2 sender pulls ~12 packets (its 3,000-sample timing-exact FIFO
+        // target) into its radio-FIFO model at once, so one in-flight chunk
+        // reads ~1,300 samples here and normal pacing continues; the gate
+        // engages only once more than a chunk piles up.
         if (transportBacklogSamples >= TciTxBlockSamples)
         {
             // Owe at most one chrono when the gate reopens: the backlog is
