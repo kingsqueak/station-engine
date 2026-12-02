@@ -143,6 +143,12 @@ internal static class TciStreamPayload
         var floats = new float[interleavedIQ.Length];
         for (int i = 0; i < interleavedIQ.Length; i++)
             floats[i] = SanitizeIqSample(interleavedIQ[i]);
+        // TCI orientation (ExpertSDR3, the reference): I + jQ with a signal above the
+        // DDS centre at a positive frequency. Measured on a live radio (2026-12-02,
+        // FT8 band vs the engine's own demodulated audio) this engine's IQ arrives
+        // mirrored, so negate Q here (a conjugate) on the way out to clients.
+        for (int i = 1; i < floats.Length; i += 2)
+            floats[i] = -floats[i];
         return Build(
             receiver,
             sampleRate,
