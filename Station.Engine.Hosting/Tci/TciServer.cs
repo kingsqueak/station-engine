@@ -97,27 +97,10 @@ public sealed class TciServer : IHostedService, IDisposable
     internal static readonly long TciTxChronoSpacingSwTicks =
         (long)Math.Round((double)TciTxBlockSamples * Stopwatch.Frequency / TciTxBlockRate);
 
-    private int _tciTxSamplesInPipeline;
     private long _tciTxLastChronoSwTicks;
     private readonly Stopwatch _txChronoClock = new();
     private readonly object _tciTxStateLock = new();
-    private Timer? _txChronoTimer;
-
-    internal void NotifyTxAudioQueued(int monoSamplesQueued)
-    {
-        lock (_tciTxStateLock)
-        {
-            _tciTxSamplesInPipeline += monoSamplesQueued;
-        }
-    }
-
-    internal void NotifyWdspConsumed(int monoSamplesConsumed)
-    {
-        lock (_tciTxStateLock)
-        {
-            _tciTxSamplesInPipeline = Math.Max(0, _tciTxSamplesInPipeline - monoSamplesConsumed);
-        }
-    }
+    private TciTxChronoPump? _txChronoPump;
 
     public TciServer(
         IOptions<TciOptions> options,
@@ -614,55 +597,66 @@ public sealed class TciServer : IHostedService, IDisposable
 
     private void StartTciTxService()
     {
-        if (_txChronoTimer is not null) return;
+        if (Volatile.Read(ref _txChronoPump) is not null) return;
         _txChronoClock.Restart();
         lock (_tciTxStateLock)
         {
-            _tciTxSamplesInPipeline = 0;
-            // Seed one spacing in the past so the first timer fire sends one
-            // chrono. Any larger initial debt would dump the burst-cap on the
-            // very first tick, which WSJT-X can't usefully consume before MOX
-            // is fully up.
+            // Seed one spacing in the past so the first service sends one
+            // chrono. Any larger initial debt would dump the burst-cap at once,
+            // which WSJT-X can't usefully consume before MOX is fully up.
             _tciTxLastChronoSwTicks = _txChronoClock.ElapsedTicks - TciTxChronoSpacingSwTicks;
         }
-        // Service the queue at ~half the spacing so a single late OS tick can
-        // still be caught up by the next one without burning the burst budget.
-        // The actual chrono cadence is enforced by the stopwatch math inside
-        // ServiceTciTxProtocol, not by this period.
-        const int ServiceIntervalMs = 20;
-        _txChronoTimer = new Timer(_ => ServiceTciTxProtocol(), null, ServiceIntervalMs, ServiceIntervalMs);
-        _txAudioIngest.SetWdspConsumedCallback(NotifyWdspConsumed);
+        // A dedicated thread sleeps to each chrono's due time. The former
+        // 20 ms System.Threading.Timer sent chronos 0-20 ms late (plus
+        // thread-pool delay) against a 42.667 ms schedule, while the P2 radio
+        // FIFO holds ~6.5 ms: late blocks early in each over ran it dry
+        // (p2.tx.rate modeledUnderruns 3-8 in the first second, 2026-12-02).
+        var pump = new TciTxChronoPump(ServiceTciTxProtocol, _log);
+        if (Interlocked.CompareExchange(ref _txChronoPump, pump, null) is not null) return;
+        pump.Start();
         _log.LogDebug("tci.tx.chrono started (demand-driven, spacingTicks={Ticks})", TciTxChronoSpacingSwTicks);
     }
 
     private void StopTciTxService()
     {
-        var t = Interlocked.Exchange(ref _txChronoTimer, null);
-        if (t is null) return;
-        t.Dispose();
-        _txAudioIngest.SetWdspConsumedCallback(null);
-        lock (_tciTxStateLock)
-        {
-            _tciTxSamplesInPipeline = 0;
-        }
-        _log.LogDebug("tci.tx.chrono stopped");
+        var pump = Interlocked.Exchange(ref _txChronoPump, null);
+        if (pump is null) return;
+        pump.Stop();
+        // One line per transmission: how late the worst chrono went out. The
+        // P2 sender's startup lead (TxIqStartupBuffer) absorbs up to 20 ms.
+        _log.LogInformation("tci.tx.chrono stopped chronos={Chronos} lateMsMax={LateMs:F2}",
+            pump.Chronos, pump.LateMsMax);
     }
 
-    private void ServiceTciTxProtocol()
+    /// <summary>Sends every chrono that is due; returns how long to sleep
+    /// before the next one may be due (see <see cref="TciTxChronoWaitMs"/>).</summary>
+    private TciTxChronoPump.Result ServiceTciTxProtocol()
     {
-        if (!_tx.IsMoxOn || _clients.IsEmpty) return;
-
         int sent = 0;
-        while (sent < TciTxBurstCount)
+        double lateMs = 0;
+        if (!_tx.IsMoxOn || _clients.IsEmpty) return new(TciTxChronoIdlePollMs, 0, 0);
+
+        while (true)
         {
+            // Catch-up after a stall: at most a burst per BurstWindowMs, as
+            // the former 20 ms timer allowed, so a client is never flooded.
+            if (sent >= TciTxBurstCount) return new(TciTxBurstWindowMs, sent, lateMs);
             long nowTicks = _txChronoClock.ElapsedTicks;
             int transportBacklogSamples = _pipeline.TxTransportBacklogSamples48k();
+            long dueTicks;
+            bool advanced;
             lock (_tciTxStateLock)
             {
-                if (!TryAdvanceTxChrono(nowTicks, transportBacklogSamples,
-                        _tciTxSamplesInPipeline, ref _tciTxLastChronoSwTicks))
-                    break;
+                dueTicks = _tciTxLastChronoSwTicks + TciTxChronoSpacingSwTicks;
+                advanced = TryAdvanceTxChrono(nowTicks, transportBacklogSamples, ref _tciTxLastChronoSwTicks);
             }
+            if (!advanced)
+            {
+                return new(TciTxChronoWaitMs(nowTicks, transportBacklogSamples,
+                    Volatile.Read(ref _tciTxLastChronoSwTicks)), sent, lateMs);
+            }
+            if (sent == 0)
+                lateMs = Math.Max(0, (nowTicks - dueTicks) * 1000.0 / Stopwatch.Frequency);
 
             foreach (var session in _clients.Values)
             {
@@ -672,8 +666,25 @@ public sealed class TciServer : IHostedService, IDisposable
         }
     }
 
+    internal const int TciTxChronoIdlePollMs = 5;
+    internal const int TciTxBurstWindowMs = 20;
+
+    /// <summary>
+    /// Milliseconds the chrono thread sleeps before servicing again. Wakes at
+    /// the next due time (rounded up to whole ms, so at most ~1 ms late plus
+    /// OS wake latency); while the transport backlog gate holds, re-checks
+    /// every millisecond so the request goes out as soon as it reopens.
+    /// </summary>
+    internal static int TciTxChronoWaitMs(long nowTicks, int transportBacklogSamples, long lastChronoTicks)
+    {
+        if (transportBacklogSamples >= TciTxBlockSamples) return 1;
+        long remaining = lastChronoTicks + TciTxChronoSpacingSwTicks - nowTicks;
+        if (remaining <= 0) return 0;
+        return Math.Max(1, (int)Math.Ceiling(remaining * 1000.0 / Stopwatch.Frequency));
+    }
+
     internal static bool TryAdvanceTxChrono(long nowTicks, int transportBacklogSamples,
-        int samplesInPipeline, ref long lastChronoTicks)
+        ref long lastChronoTicks)
     {
         // WDSP consumes TCI input synchronously; its counter does not measure
         // IQ still waiting for the radio. Stop requesting at one queued block.
@@ -690,9 +701,11 @@ public sealed class TciServer : IHostedService, IDisposable
             return false;
         }
 
-        // Keep the stopwatch rate ceiling and the legacy pre-WDSP guard,
-        // including the original behaviour when transport backlog is unknown.
-        if (nowTicks - lastChronoTicks < TciTxChronoSpacingSwTicks || samplesInPipeline > 4800)
+        // Stopwatch rate ceiling. (A former "samples in pipeline > 4800"
+        // guard here never fired: the TCI receiver forwards into WDSP
+        // synchronously, so the count it read was always about zero. The
+        // transport backlog gate above is what bounds the queue.)
+        if (nowTicks - lastChronoTicks < TciTxChronoSpacingSwTicks)
             return false;
 
         // Fixed increments preserve fractional credit across uneven OS ticks.

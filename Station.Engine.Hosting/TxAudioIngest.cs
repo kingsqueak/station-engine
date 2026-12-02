@@ -119,7 +119,6 @@ public sealed class TxAudioIngest : IDisposable
     private readonly ILogger<TxAudioIngest> _log;
     private readonly StreamingHub _hub;
     private readonly Action<ReadOnlyMemory<byte>> _handler;
-    private Action<int>? _onWdspConsumed;
     private readonly Func<long> _stopwatchTicks;
     private readonly Action<int, Func<bool>?> _voiceTailWait;
 
@@ -834,7 +833,6 @@ public sealed class TxAudioIngest : IDisposable
         ILogger<TxAudioIngest> log,
         Action<ReadOnlyMemory<float>>? forwardP2 = null,
         Func<TimeSpan, bool>? drainTxTransport = null,
-        Action<int>? onWdspConsumed = null,
         Func<bool>? txOwnedByTuneDriver = null,
         Func<long>? preKeyOpenAtTicks = null,
         Func<long>? stopwatchTicks = null,
@@ -861,7 +859,6 @@ public sealed class TxAudioIngest : IDisposable
         _voiceDspLatencyMs = voiceDspLatencyMs ?? (static () => 0);
         _voiceRadioFifoGuardMs = voiceRadioFifoGuardMs
             ?? (static () => VoiceTailRadioFifoGuardMs);
-        _onWdspConsumed = onWdspConsumed;
         _txOwnedByTuneDriver = txOwnedByTuneDriver ?? (static () => false);
         _preKeyOpenAtTicks = preKeyOpenAtTicks ?? (static () => 0L);
         _stopwatchTicks = stopwatchTicks ?? System.Diagnostics.Stopwatch.GetTimestamp;
@@ -1069,8 +1066,6 @@ public sealed class TxAudioIngest : IDisposable
                     _ring.Write(iqSpan);
                     _forwardP2?.Invoke(new ReadOnlyMemory<float>(_tailIq, 0, 2 * produced));
                     lock (_sync) _totalTxBlocks++;
-                    var onConsumed = Volatile.Read(ref _onWdspConsumed);
-                    onConsumed?.Invoke(blockSize);
                 }
             }
 
@@ -1605,13 +1600,6 @@ public sealed class TxAudioIngest : IDisposable
     // settles before RF appears. 0 = no window (the default-0 setting, CW, TUN,
     // two-tone, TCI, hardware-PTT — all unset or cleared by TxService).
     private readonly Func<long> _preKeyOpenAtTicks;
-
-    // Cross-thread handoff: written from the TCI timer thread (Start/Stop of
-    // the TX_CHRONO service), read every audio block from the WDSP worker.
-    // x86/TSO hides the missing fence, but Apple-Silicon / Pi-class ARM does
-    // not. Mirror the Interlocked.Exchange pattern used for _txChronoTimer.
-    internal void SetWdspConsumedCallback(Action<int>? cb)
-        => Interlocked.Exchange(ref _onWdspConsumed, cb);
 
     /// <summary>Raised for every valid mic block (960 samples f32le @ 48 kHz)
     /// as it enters the ingest, before any MOX/monitor gating. The WAV recorder
@@ -2336,8 +2324,6 @@ public sealed class TxAudioIngest : IDisposable
                             : new ReadOnlyMemory<float>(_scratchIq, 0, 2 * produced));
                     }
                     _totalTxBlocks++;
-                    var onConsumed = Volatile.Read(ref _onWdspConsumed);
-                    onConsumed?.Invoke(blockSize);
 
                     // Accumulate peaks for the 1 Hz diagnostic log.
                     if (micPeak > _peakMicAccum) _peakMicAccum = micPeak;

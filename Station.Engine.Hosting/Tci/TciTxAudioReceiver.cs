@@ -41,7 +41,6 @@ internal sealed class TciTxAudioReceiver : IDisposable
 
     private readonly Action<ReadOnlyMemory<byte>> _forward;
     private readonly ILogger _log;
-    private readonly Action<int>? _onMonoSamplesQueued;
     private readonly TxMicBlockResampler _resampler;
 
     private readonly object _sync = new();
@@ -51,11 +50,10 @@ internal sealed class TciTxAudioReceiver : IDisposable
     private long _totalFramesDropped;
     private long _totalSamplesForwarded;
 
-    public TciTxAudioReceiver(Action<ReadOnlyMemory<byte>> forwardF32leMicBlock, ILogger log, Action<int>? onMonoSamplesQueued = null)
+    public TciTxAudioReceiver(Action<ReadOnlyMemory<byte>> forwardF32leMicBlock, ILogger log)
     {
         _forward = forwardF32leMicBlock ?? throw new ArgumentNullException(nameof(forwardF32leMicBlock));
         _log = log;
-        _onMonoSamplesQueued = onMonoSamplesQueued;
         _resampler = new TxMicBlockResampler(ForwardBlock);
     }
 
@@ -147,10 +145,8 @@ internal sealed class TciTxAudioReceiver : IDisposable
                     }
                 }
 
-                int pendingBefore = _resampler.PendingOutputSamples;
                 _resampler.Accept(mono, sampleRate);
                 _totalFramesAccepted++;
-                _onMonoSamplesQueued?.Invoke(_resampler.PendingOutputSamples - pendingBefore);
             }
         }
         finally

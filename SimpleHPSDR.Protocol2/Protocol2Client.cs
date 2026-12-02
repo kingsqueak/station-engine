@@ -2830,11 +2830,14 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
                 if (_txIqQueue.Reader.TryPeek(out _))
                 {
                     long epoch = Interlocked.Read(ref _txIqTimingEpoch);
+                    // Timing-exact (TCI/digital) streams take the startup
+                    // lead too: see TxIqStartupBuffer for why they need it.
+                    bool timingExact = TxIqTimingExact || _txIqTimingExactTailQueued;
                     bool bypass = !_moxOn || _tuneActive || Volatile.Read(ref _cwActive)
-                        || TxIqTimingExact || _txIqTimingExactTailQueued
                         || Interlocked.Read(ref _txIqStartupDrainEpoch) == epoch;
                     int waitMs = _txIqStartupBuffer.WaitMilliseconds(
-                        epoch, Stopwatch.GetTimestamp(), Stopwatch.Frequency, bypass);
+                        epoch, Stopwatch.GetTimestamp(), Stopwatch.Frequency, bypass,
+                        timingExact ? TxIqStartupBuffer.TimingExactLeadMs : TxIqStartupBuffer.MaximumWaitMs);
                     if (waitMs == 0) return true;
                     Monitor.Wait(_txIqGate, waitMs);
                     continue;
@@ -2956,17 +2959,28 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
                         // Windows uses a high-resolution waitable timer so this
                         // stays ~1 ms after Windows 11 withdraws timeBeginPeriod
                         // (issue #3401); other platforms keep Thread.Sleep(1).
-                        if (fifoSamples > TxFifoTargetSamples)
+                        // Timing-exact streams wait until the model is back at
+                        // the target, so the radio FIFO never climbs past it
+                        // (see TxFifoPacing); voice keeps one wait per packet.
+                        bool strictPacing = TxIqTimingExact || _txIqTimingExactTailQueued;
+                        if (TxFifoPacing.ShouldWait(fifoSamples, TxFifoTargetSamples, 0, strictPacing))
                         {
                             phaseStarted = Stopwatch.GetTimestamp();
-                            pacingWait.WaitOneMillisecond();
+                            int waits = 0;
+                            do
+                            {
+                                pacingWait.WaitOneMillisecond();
+                                waits++;
+                                if (ct.IsCancellationRequested) break;
+                                now = Stopwatch.GetTimestamp();
+                                elapsedSec = (now - lastTicks) / ticksPerSecond;
+                                fifoSamples -= elapsedSec * TxDacSampleRate;
+                                if (fifoSamples < 0.0) fifoSamples = 0.0;
+                                lastTicks = now;
+                            }
+                            while (TxFifoPacing.ShouldWait(fifoSamples, TxFifoTargetSamples, waits, strictPacing));
                             sendTiming.RecordPhase(TxIqSendTiming.Phase.Pacing, Stopwatch.GetTimestamp() - phaseStarted, phaseEpoch);
                             if (ct.IsCancellationRequested) break;
-                            now = Stopwatch.GetTimestamp();
-                            elapsedSec = (now - lastTicks) / ticksPerSecond;
-                            fifoSamples -= elapsedSec * TxDacSampleRate;
-                            if (fifoSamples < 0.0) fifoSamples = 0.0;
-                            lastTicks = now;
                         }
 
                         bool packetSent = false;
