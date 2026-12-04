@@ -99,12 +99,20 @@ public class TciTxTimingTests(ITestOutputHelper output)
 
     private enum Scheduler { Timer20Ms, DuePump }
 
+    /// <summary>What Protocol2Client does when a timing-exact stream ran dry
+    /// for want of input: nothing, hold a full lead (engine 0595827), or hold
+    /// as long as it ran dry, up to the lead (TxIqStartupBuffer.RearmLeadMs).</summary>
+    private enum Rearm { None, FullLead, Shortfall }
+
+    /// <summary>HoldMsMax: the longest the radio went without audio in one
+    /// event, the shortfall plus any re-arm hold after it.</summary>
     private readonly record struct SimResult(int Underruns, double DeficitMsMax, double LateMsMax, int Chronos,
-        double LastUnderrunMs);
+        double LastUnderrunMs, double HoldMsMax = 0);
 
     private static SimResult Simulate(Scheduler scheduler, int leadMs, double wakeJitterMs,
         double replyMinMs, double replyMaxMs, int seed, double seconds = 30,
-        double skipAtMs = -1, int skipChronos = 0, bool rearmLead = false)
+        double skipAtMs = -1, int skipChronos = 0, Rearm rearm = Rearm.None,
+        double lateReplyAtMs = -1, double lateReplyByMs = 0)
     {
         const double dt = 0.05;               // ms
         const double blockMs = 2048 / 48.0;   // 42.667 ms of audio per chrono
@@ -129,9 +137,10 @@ public class TciTxTimingTests(ITestOutputHelper output)
         double buffered = 0;         // ms of audio queued + in the radio FIFO
         double? playStart = null;
         bool empty = false;
-        double deficit = 0, deficitMax = 0, lateMax = 0, lastUnderrun = -1;
+        double deficit = 0, deficitMax = 0, lateMax = 0, lastUnderrun = -1, holdMax = 0;
         int underruns = 0, chronos = 0, toSkip = 0;
         bool skipArmed = skipAtMs >= 0;
+        bool lateArmed = lateReplyAtMs >= 0;
 
         for (double now = 0; now < seconds * 1000; now += dt)
         {
@@ -146,7 +155,14 @@ public class TciTxTimingTests(ITestOutputHelper output)
                     deficitMax = Math.Max(deficitMax, deficit);
                     empty = false;
                     // Protocol2Client: ran dry for want of input -> take the lead again.
-                    if (rearmLead) playStart = now + leadMs;
+                    double hold = rearm switch
+                    {
+                        Rearm.FullLead => leadMs,
+                        Rearm.Shortfall => TxIqStartupBuffer.RearmLeadMs(deficit),
+                        _ => 0,
+                    };
+                    playStart = now + hold;
+                    holdMax = Math.Max(holdMax, deficit + hold);
                 }
             }
 
@@ -180,7 +196,12 @@ public class TciTxTimingTests(ITestOutputHelper output)
                 lateMax = Math.Max(lateMax, (nowTicks - due) * 1000.0 / Freq);
                 if (skipArmed && now >= skipAtMs) { skipArmed = false; toSkip = skipChronos; }
                 if (toSkip > 0) toSkip--; // the client ignores this one
-                else arrivals.Add(now + replyMinMs + rng.NextDouble() * (replyMaxMs - replyMinMs));
+                else
+                {
+                    double reply = replyMinMs + rng.NextDouble() * (replyMaxMs - replyMinMs);
+                    if (lateArmed && now >= lateReplyAtMs) { lateArmed = false; reply += lateReplyByMs; }
+                    arrivals.Add(now + reply);
+                }
                 sent++;
                 chronos++;
             }
@@ -197,7 +218,7 @@ public class TciTxTimingTests(ITestOutputHelper output)
                 nextService = now + waitMs + rng.NextDouble() * wakeJitterMs;
             }
         }
-        return new(underruns, deficitMax, lateMax, chronos, lastUnderrun);
+        return new(underruns, deficitMax, lateMax, chronos, lastUnderrun, holdMax);
     }
 
     [Theory]
@@ -246,20 +267,66 @@ public class TciTxTimingTests(ITestOutputHelper output)
         // one long underrun is unavoidable. Without re-arming, playout is then
         // anchored to the late block and the next slightly later ones run dry
         // too; the air showed two ~5 ms holds after each forced one.
-        int followOnsWithout = 0, followOnsWith = 0;
+        // A missing block leaves a shortfall well past the lead, so holding
+        // for the shortfall (capped at the lead) is the full re-arm here.
+        int followOnsWithout = 0, followOnsWith = 0, followOnsShortfall = 0;
         for (int seed = 10; seed < 30; seed++)
         {
             var without = Simulate(Scheduler.DuePump, TxIqStartupBuffer.TimingExactLeadMs, 2.0, 0.5, 2.5, seed,
-                seconds: 10, skipAtMs: 3000, skipChronos: 3, rearmLead: false);
+                seconds: 10, skipAtMs: 3000, skipChronos: 3, rearm: Rearm.None);
             var with = Simulate(Scheduler.DuePump, TxIqStartupBuffer.TimingExactLeadMs, 2.0, 0.5, 2.5, seed,
-                seconds: 10, skipAtMs: 3000, skipChronos: 3, rearmLead: true);
-            Assert.True(without.Underruns >= 1 && with.Underruns >= 1, "the stall itself must run dry");
+                seconds: 10, skipAtMs: 3000, skipChronos: 3, rearm: Rearm.FullLead);
+            var shortfall = Simulate(Scheduler.DuePump, TxIqStartupBuffer.TimingExactLeadMs, 2.0, 0.5, 2.5, seed,
+                seconds: 10, skipAtMs: 3000, skipChronos: 3, rearm: Rearm.Shortfall);
+            Assert.True(without.Underruns >= 1 && with.Underruns >= 1 && shortfall.Underruns >= 1,
+                "the stall itself must run dry");
             followOnsWithout += without.Underruns - 1;
             followOnsWith += with.Underruns - 1;
+            followOnsShortfall += shortfall.Underruns - 1;
         }
-        output.WriteLine($"follow-on underruns over 20 stalls: without re-arm {followOnsWithout}, with {followOnsWith}");
+        output.WriteLine($"follow-on underruns over 20 stalls: without re-arm {followOnsWithout}, full lead {followOnsWith}, shortfall {followOnsShortfall}");
         Assert.True(followOnsWithout > 0);
         Assert.Equal(0, followOnsWith);
+        Assert.Equal(0, followOnsShortfall);
+    }
+
+    [Fact]
+    public void Simulation_OneReplyJustPastTheLead_ShortfallRearmKeepsTheHoldShort()
+    {
+        // 2026-12-04: one block came a little past the lead (1.5 ms short),
+        // and the full-lead re-arm made it a 21.5 ms hold on the air. That
+        // block was itself late, so the blocks after it have margin anyway.
+        double fullMax = 0, shortfallMax = 0;
+        int followOnsFull = 0, followOnsShortfall = 0;
+        for (int seed = 40; seed < 60; seed++)
+        {
+            var full = Simulate(Scheduler.DuePump, TxIqStartupBuffer.TimingExactLeadMs, 2.0, 0.5, 2.5, seed,
+                seconds: 10, lateReplyAtMs: 3000, lateReplyByMs: 24, rearm: Rearm.FullLead);
+            var shortfall = Simulate(Scheduler.DuePump, TxIqStartupBuffer.TimingExactLeadMs, 2.0, 0.5, 2.5, seed,
+                seconds: 10, lateReplyAtMs: 3000, lateReplyByMs: 24, rearm: Rearm.Shortfall);
+            Assert.Equal(1, full.Underruns);
+            Assert.Equal(1, shortfall.Underruns);
+            fullMax = Math.Max(fullMax, full.HoldMsMax);
+            shortfallMax = Math.Max(shortfallMax, shortfall.HoldMsMax);
+            followOnsFull += full.Underruns - 1;
+            followOnsShortfall += shortfall.Underruns - 1;
+            Assert.True(full.HoldMsMax > TxIqStartupBuffer.TimingExactLeadMs);
+            Assert.InRange(shortfall.HoldMsMax, 0, 2 * full.DeficitMsMax + 0.1);
+        }
+        output.WriteLine($"one late reply, 20 seeds: longest hold full lead {fullMax:F1} ms, shortfall {shortfallMax:F1} ms");
+        Assert.True(shortfallMax < 15, $"shortfall re-arm hold {shortfallMax:F1} ms");
+    }
+
+    [Theory]
+    [InlineData(-1.0, 0.0)]
+    [InlineData(0.0, 0.0)]
+    [InlineData(1.5, 1.5)]
+    [InlineData(19.9, 19.9)]
+    [InlineData(27.8, 20.0)]
+    [InlineData(109.0, 20.0)]
+    public void RearmLeadMs_IsTheShortfallUpToTheLead(double shortfallMs, double expected)
+    {
+        Assert.Equal(expected, TxIqStartupBuffer.RearmLeadMs(shortfallMs), 6);
     }
 
     // --- Real thread -----------------------------------------------------------

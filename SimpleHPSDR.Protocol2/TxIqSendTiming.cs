@@ -9,7 +9,7 @@ namespace SimpleHPSDR.Protocol2;
 internal sealed class TxIqSendTiming
 {
     private long? _lastTimestamp;
-    private readonly long[] _phaseMaxTicks = new long[4];
+    private readonly long[] _phaseMaxTicks = new long[5];
     private long _phaseTicksSinceLastSend;
     private long _maxUnaccountedTicks;
     private long _unaccountedAtMaxGapTicks;
@@ -18,7 +18,9 @@ internal sealed class TxIqSendTiming
     private long _gcCorrelationMaxGapTicks;
     private long _gcPauseDeltaAtMaxGapTicks;
 
-    internal enum Phase { Input, Pacing, SendGate, Datagram }
+    // Rearm: the hold after a timing-exact stream ran dry for want of input
+    // (Protocol2Client, TxIqStartupBuffer.RearmLeadMs).
+    internal enum Phase { Input, Pacing, SendGate, Datagram, Rearm }
 
     internal void RecordPhase(Phase phase, long elapsedTicks, long epoch)
     {
@@ -37,10 +39,11 @@ internal sealed class TxIqSendTiming
         _phaseTicksSinceLastSend += Math.Max(0, elapsedTicks);
     }
 
-    internal (long InputUs, long PacingUs, long SendGateUs, long DatagramUs) TakePhases()
+    internal (long InputUs, long PacingUs, long SendGateUs, long DatagramUs, long RearmUs) TakePhases()
     {
         var result = (Microseconds(_phaseMaxTicks[0]), Microseconds(_phaseMaxTicks[1]),
-            Microseconds(_phaseMaxTicks[2]), Microseconds(_phaseMaxTicks[3]));
+            Microseconds(_phaseMaxTicks[2]), Microseconds(_phaseMaxTicks[3]),
+            Microseconds(_phaseMaxTicks[4]));
         Array.Clear(_phaseMaxTicks);
         return result;
     }

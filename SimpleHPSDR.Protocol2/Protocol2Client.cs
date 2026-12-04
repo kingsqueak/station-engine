@@ -2976,13 +2976,18 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
                                 // that is a little later runs it dry again (each
                                 // forced underrun on the air was followed by two
                                 // ~5 ms holds). Take the lead again before this
-                                // packet: one longer gap instead of a run of them.
+                                // packet, for as long as the radio ran dry, up
+                                // to the full lead (TxIqStartupBuffer.RearmLeadMs):
+                                // one longer gap instead of a run of them, without
+                                // stretching a short shortfall to a 20 ms hold.
                                 if (inputStarved
                                     && (TxIqTimingExact || _txIqTimingExactTailQueued)
                                     && _moxOn
                                     && Interlocked.Read(ref _txIqStartupDrainEpoch) != phaseEpoch)
                                 {
-                                    long until = now + (long)(TxIqStartupBuffer.TimingExactLeadMs * ticksPerSecond / 1000);
+                                    long rearmStarted = Stopwatch.GetTimestamp();
+                                    double holdMs = TxIqStartupBuffer.RearmLeadMs(deficitMs);
+                                    long until = now + (long)(holdMs * ticksPerSecond / 1000);
                                     while (Stopwatch.GetTimestamp() < until
                                            && !ct.IsCancellationRequested
                                            && Interlocked.Read(ref _txIqTimingEpoch) == phaseEpoch
@@ -2992,6 +2997,9 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
                                     }
                                     Interlocked.Increment(ref _txIqLeadRearms);
                                     now = Stopwatch.GetTimestamp();
+                                    // Its own phase: it used to show up as
+                                    // unaccountedUsMax (~20,200 on 2026-12-04).
+                                    sendTiming.RecordPhase(TxIqSendTiming.Phase.Rearm, now - rearmStarted, phaseEpoch);
                                 }
                             }
                             fifoSamples = 0.0;
@@ -3118,7 +3126,7 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
                                     Interlocked.Read(ref _txIqNotWritable), Interlocked.Read(ref _txIqSocketErrors),
                                     Interlocked.Read(ref _txIqSafetyRejected), Interlocked.Read(ref _txIqStaleQueueDrops),
                                     timing.MaxGapUs, timing.GapsOver10Ms,
-                                    phases.InputUs, phases.PacingUs, phases.SendGateUs, phases.DatagramUs, socketUs,
+                                    phases.InputUs, phases.PacingUs, phases.SendGateUs, phases.DatagramUs, phases.RearmUs, socketUs,
                                     unaccounted.MaxUnaccountedUs, unaccounted.UnaccountedAtMaxGapUs,
                                     phaseEpoch, (now - diagnosticEpochStarted) * 1000 / ticksPerSecond,
                                     diagnosticUnderrunEvents, diagnosticUnderrunMsMax, diagnosticFirstUnderrunAgeMs,
@@ -3191,6 +3199,7 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
             PacingUs: pacingUsMax,
             SendGateUs: 0,
             DatagramUs: 0,
+            RearmUs: 0,
             SocketUs: 0,
             UnaccountedUs: 0,
             UnaccountedAtMaxGapUs: 0,
@@ -3223,6 +3232,7 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
         long PacingUs,
         long SendGateUs,
         long DatagramUs,
+        long RearmUs,
         long SocketUs,
         long UnaccountedUs,
         long UnaccountedAtMaxGapUs,
@@ -3240,8 +3250,8 @@ public sealed partial class Protocol2Client : IDisposable, IAsyncDisposable
         {
             case TxIqDiagnosticKind.Rate:
                 var rate = diagnostic.Rate;
-                _log.LogInformation("p2.tx.rate pkts/s={Pps} fifoModel={Fifo:F0} totalFailures={Failures} suppressedWarnings={Suppressed} txGateBusy={GateBusy} txNotWritable={NotWritable} txSocketErrors={SocketErrors} safetyRejected={SafetyRejected} staleQueueDrops={StaleDrops} sendGapUsMax={GapUs} gapsGt10ms={Gaps} inputWaitUsMax={InputUs} pacingUsMax={PacingUs} sendGateUsMax={SendGateUs} datagramUsMax={DatagramUs} socketUsMax={SocketUs} unaccountedUsMax={UnaccountedUs} unaccountedAtMaxGapUs={UnaccountedAtMaxGapUs} epoch={Epoch} txAgeMs={AgeMs:F0} modeledUnderruns={Underruns} modeledEmptyMsMax={EmptyMs:F2} firstModeledUnderrunAgeMs={FirstAgeMs:F2} gcPauseCounterDeltaAtMaxGapUs={GcPauseDeltaUs} sampleUtc={SampleUtc:O}",
-                    rate.Pps, rate.Fifo, rate.Failures, rate.Suppressed, rate.GateBusy, rate.NotWritable, rate.SocketErrors, rate.SafetyRejected, rate.StaleDrops, rate.GapUs, rate.Gaps, rate.InputUs, rate.PacingUs, rate.SendGateUs, rate.DatagramUs, rate.SocketUs, rate.UnaccountedUs, rate.UnaccountedAtMaxGapUs, rate.Epoch, rate.AgeMs, rate.Underruns, rate.EmptyMs, rate.FirstAgeMs, rate.GcPauseDeltaUs, rate.SampleUtc);
+                _log.LogInformation("p2.tx.rate pkts/s={Pps} fifoModel={Fifo:F0} totalFailures={Failures} suppressedWarnings={Suppressed} txGateBusy={GateBusy} txNotWritable={NotWritable} txSocketErrors={SocketErrors} safetyRejected={SafetyRejected} staleQueueDrops={StaleDrops} sendGapUsMax={GapUs} gapsGt10ms={Gaps} inputWaitUsMax={InputUs} pacingUsMax={PacingUs} sendGateUsMax={SendGateUs} datagramUsMax={DatagramUs} rearmUsMax={RearmUs} socketUsMax={SocketUs} unaccountedUsMax={UnaccountedUs} unaccountedAtMaxGapUs={UnaccountedAtMaxGapUs} epoch={Epoch} txAgeMs={AgeMs:F0} modeledUnderruns={Underruns} modeledEmptyMsMax={EmptyMs:F2} firstModeledUnderrunAgeMs={FirstAgeMs:F2} gcPauseCounterDeltaAtMaxGapUs={GcPauseDeltaUs} sampleUtc={SampleUtc:O}",
+                    rate.Pps, rate.Fifo, rate.Failures, rate.Suppressed, rate.GateBusy, rate.NotWritable, rate.SocketErrors, rate.SafetyRejected, rate.StaleDrops, rate.GapUs, rate.Gaps, rate.InputUs, rate.PacingUs, rate.SendGateUs, rate.DatagramUs, rate.RearmUs, rate.SocketUs, rate.UnaccountedUs, rate.UnaccountedAtMaxGapUs, rate.Epoch, rate.AgeMs, rate.Underruns, rate.EmptyMs, rate.FirstAgeMs, rate.GcPauseDeltaUs, rate.SampleUtc);
                 if (TxPacingHealth.IsDegraded(rate.Gaps, rate.PacingUs)
                     && TxPacingHealth.ShouldWarn(Stopwatch.GetTimestamp(), _txIqPacingDegradedLastWarnTicks))
                 {

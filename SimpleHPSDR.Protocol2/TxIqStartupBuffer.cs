@@ -16,6 +16,28 @@ internal sealed class TxIqStartupBuffer
 {
     internal const int MaximumWaitMs = 20;
     internal const int TimingExactLeadMs = 20;
+
+    /// <summary>
+    /// How long the sender holds before resuming a timing-exact stream that
+    /// ran the radio dry for want of input: as long as it ran dry, up to the
+    /// full lead.
+    /// </summary>
+    /// <remarks>
+    /// The hold rebuilds the lead the late audio used up. When whole blocks
+    /// went missing (the client skipped chronos), the block that ends the
+    /// shortfall came on time, so playout anchored to it has no margin left
+    /// and the next blocks run dry again; that shortfall is long (a missing
+    /// 42.667 ms block leaves more than 20 ms), and it gets the full lead.
+    /// When one block came just past the lead, it was itself late, so the
+    /// blocks after it arrive early against the new playout and already have
+    /// margin. A full lead there only lengthened the gap: on 2026-12-04 a
+    /// 1.5 ms shortfall went out as a 21.5 ms hold, a lost BPSK125 character.
+    /// Holding as long as the shortfall makes that a ~3 ms hold, and a run of
+    /// short ones still adds margin each time.
+    /// </remarks>
+    internal static double RearmLeadMs(double shortfallMs) =>
+        Math.Clamp(shortfallMs, 0, TimingExactLeadMs);
+
     private long _epoch = long.MinValue;
     private long _started;
     private bool _released;
