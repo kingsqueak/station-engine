@@ -3549,6 +3549,29 @@ public partial class DspPipelineService : BackgroundService,
         bool txMonitorMeterOnly = false) =>
         (!txMonitorOn || txMonitorMeterOnly) && !txAudioSuppressed;
 
+    /// <summary>The per-receiver feeds (ReceiverAudioAvailable for TCI and
+    /// plugins, the RX waveform, FreeDV decode). An audible TX monitor
+    /// replaces receive, so they stop unless DUP carries live receive audio.
+    /// A meter-only monitor plays nothing: they run as with no monitor.</summary>
+    internal static bool ShouldStreamLocalRx(
+        bool txMonitorOn,
+        bool txMonitorMeterOnly,
+        bool duplexLocalRxLive,
+        bool suppressRxAudioForTx,
+        bool allowLocalRxDuringSuppression) =>
+        txMonitorOn && !txMonitorMeterOnly
+            ? duplexLocalRxLive
+            : !suppressRxAudioForTx || allowLocalRxDuringSuppression;
+
+    /// <summary>The silent block that stands in for receive during the keyed
+    /// and post-TX mute, and counts that mute down. An audible TX monitor
+    /// owns the output instead; a meter-only monitor does not.</summary>
+    internal static bool ShouldPublishTxSuppressedAudio(
+        bool txMonitorOn,
+        bool txMonitorMeterOnly,
+        bool suppressPublishedRxAudio) =>
+        (!txMonitorOn || txMonitorMeterOnly) && suppressPublishedRxAudio;
+
     private bool ShouldSuppressRxAudioForCurrentTick(out bool activelyKeyed)
     {
         // This volatile acquire pairs with SetMox(true)'s final suppression
@@ -10326,10 +10349,11 @@ public partial class DspPipelineService : BackgroundService,
         EngageFreeDvOwner(state);
         // TX monitor normally replaces RX (including the per-receiver taps).
         // Under DUP the monitor is mixed WITH receive audio, so the taps keep
-        // flowing too.
-        bool streamLocalRx = txMonitorOn && state.TxMonitorEnabled
-            ? duplexLocalRxLive
-            : !suppressRxAudioForTx || allowLocalRxDuringSuppression;
+        // flowing too. A meter-only monitor (the SimpleStudio window's) plays
+        // nothing, so the taps flow as with no monitor.
+        bool streamLocalRx = ShouldStreamLocalRx(
+            txMonitorOn, txMonitorMeterOnly, duplexLocalRxLive,
+            suppressRxAudioForTx, allowLocalRxDuringSuppression);
         // Suppression drops the owner from the modem. Mute does not: the
         // monitor below still hears decoded speech, and the mute clear after
         // it keeps that speech out of the mix.
@@ -10711,7 +10735,7 @@ public partial class DspPipelineService : BackgroundService,
                     MarkTxSuppressedAudioBlockPublished();
                 }
             }
-            else if ((!txMonitorOn || !state.TxMonitorEnabled) && suppressPublishedRxAudio)
+            else if (ShouldPublishTxSuppressedAudio(txMonitorOn, txMonitorMeterOnly, suppressPublishedRxAudio))
             {
                 PublishTxSuppressedAudio(
                     audioBuf,
@@ -10721,7 +10745,7 @@ public partial class DspPipelineService : BackgroundService,
                 MarkTxSuppressedAudioBlockPublished();
             }
         }
-        else if ((!txMonitorOn || !state.TxMonitorEnabled) && suppressPublishedRxAudio)
+        else if (ShouldPublishTxSuppressedAudio(txMonitorOn, txMonitorMeterOnly, suppressPublishedRxAudio))
         {
             PublishTxSuppressedAudio(
                 audioBuf,
