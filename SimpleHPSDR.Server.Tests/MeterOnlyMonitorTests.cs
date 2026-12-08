@@ -93,4 +93,34 @@ public class MeterOnlyMonitorTests
             Assert.Equal(wasSuppressed, DspPipelineService.ShouldPublishTxSuppressedAudio(monitorOn, tick, suppress));
         }
     }
+
+    [Theory]
+    [InlineData(SimpleHPSDR.Contracts.RxMode.CWU, true)]
+    [InlineData(SimpleHPSDR.Contracts.RxMode.CWL, true)]
+    [InlineData(SimpleHPSDR.Contracts.RxMode.USB, false)]
+    [InlineData(SimpleHPSDR.Contracts.RxMode.LSB, false)]
+    [InlineData(SimpleHPSDR.Contracts.RxMode.AM, false)]
+    [InlineData(SimpleHPSDR.Contracts.RxMode.DIGU, false)]
+    public void OnlyCwHasNothingForTheMonitorToPlay(SimpleHPSDR.Contracts.RxMode mode, bool silent) =>
+        Assert.Equal(silent, DspPipelineService.TxMonitorSilentInMode(mode));
+
+    [Fact]
+    public void TxMonInCwKeepsTheSidetoneWhileKeyed()
+    {
+        // Paddle with break-in and TX Mon on: the radio keys itself, MOX comes
+        // up and the monitor turns on. The keyed block that carries the host
+        // sidetone must still be published; the monitor has nothing to play.
+        bool tick = TickMeterOnly(false, monitorEnabled: true)
+            || DspPipelineService.TxMonitorSilentInMode(SimpleHPSDR.Contracts.RxMode.CWU);
+        Assert.True(DspPipelineService.ShouldPublishTxSuppressedAudio(
+            txMonitorOn: true, txMonitorMeterOnly: tick, suppressPublishedRxAudio: true));
+        // Under DUP the live receive block (sidetone mixed in) is published too.
+        Assert.True(DspPipelineService.ShouldPublishNormalRxAudio(
+            txMonitorOn: true, txAudioSuppressed: false, txMonitorMeterOnly: tick));
+        // In USB an audible TX Mon still replaces receive, as before.
+        bool usbTick = TickMeterOnly(false, monitorEnabled: true)
+            || DspPipelineService.TxMonitorSilentInMode(SimpleHPSDR.Contracts.RxMode.USB);
+        Assert.False(DspPipelineService.ShouldPublishTxSuppressedAudio(
+            txMonitorOn: true, txMonitorMeterOnly: usbTick, suppressPublishedRxAudio: true));
+    }
 }

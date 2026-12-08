@@ -3572,6 +3572,21 @@ public partial class DspPipelineService : BackgroundService,
         bool suppressPublishedRxAudio) =>
         (!txMonitorOn || txMonitorMeterOnly) && suppressPublishedRxAudio;
 
+    /// <summary>True when the TX monitor has nothing to play in this transmit
+    /// mode. CW never passes through WDSP's TX chain: the radio's own keyer
+    /// makes it (paddle with break-in), or CwEngine writes carrier IQ straight
+    /// to the radio (keyboard, macros, TCI/CAT). An audible monitor would
+    /// replace receive audio, and the host sidetone mixed into it, with
+    /// silence: with TX Mon on, a paddle with break-in played only the first
+    /// element (before MOX came up) and then nothing. So in CW the monitor
+    /// runs meter-only and the sidetone stays on the receive bus.</summary>
+    internal static bool TxMonitorSilentInMode(RxMode txMode) =>
+        txMode is RxMode.CWU or RxMode.CWL;
+
+    // The transmit slice's mode without allocating on the common RX1 path.
+    private static RxMode TickTxMode(StateDto state) =>
+        state.TxReceiverIndex <= 0 ? state.Mode : RadioFrequencyResolver.TxMode(state);
+
     private bool ShouldSuppressRxAudioForCurrentTick(out bool activelyKeyed)
     {
         // This volatile acquire pairs with SetMox(true)'s final suppression
@@ -10310,7 +10325,10 @@ public partial class DspPipelineService : BackgroundService,
         // don't broadcast it. The VST RX seam still fires on the drained RX
         // so RX-side plugins keep running even while monitor is on.
         bool txMonitorOn = engine.IsTxMonitorOn;
-        bool txMonitorMeterOnly = _txMonitorMeterOnly || !state.TxMonitorEnabled;
+        // In CW the monitor has nothing to play (see TxMonitorSilentInMode):
+        // treat it as meter-only so receive audio and the sidetone keep playing.
+        bool txMonitorMeterOnly = _txMonitorMeterOnly || !state.TxMonitorEnabled
+            || TxMonitorSilentInMode(TickTxMode(state));
         // Read once, up front: everything below that decides which receiver's
         // audio survives this tick (RX1, each secondary, and the publish
         // branch) needs to agree on the same keyed/post-TX-drain snapshot.
