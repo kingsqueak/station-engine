@@ -596,6 +596,26 @@ true-peak interpolator follow ITU-R BS.1770-4 (K-weighting coefficients as
 computed in libebur128, MIT), and the reverb's diffuser lengths follow
 Schroeder/Freeverb practice.
 
+## USB receivers (SimpleScanner)
+
+The USB receiver support (`SimpleHPSDR.IqSources/`, `SimpleHPSDR.IqSources.Tests/`,
+`tools/iq-bench/`) is a C# port of the SDRplay radio code of
+[SimpleScanner](https://github.com/kingsqueak/SimpleScanner)
+(`src/SimpleScanner/Radio/`, `tests/SimpleScanner.Tests/RadioTests.cs`,
+commit b47b900), copyright 2026 KC2RGW Chris, GPL-3.0-or-later; the ported
+files keep that licence. Ported: the SDRplay API binding, the RSP source (models,
+antennas, gain, bias T, notches, overload, recovery from a stalled stream) and
+the automatic LNA step, which SimpleScanner took from the same author's
+`auto_lna.rs` in a fork of [sdroxide](https://github.com/dividebysandwich/sdroxide)
+(GPL-3.0). The Windows lookup of SDRplay's install folder in the registry
+follows sdroxide's.
+
+**The SDRplay API is not part of this repository or of any engine
+distribution.** The engine loads `sdrplay_api` at run time only if the user
+installed it with SDRplay's own installer, and never otherwise. The structure
+layouts in `SdrPlayNative.cs` are written from the API's published headers
+(version 3.15) for interoperability; no SDRplay source or binary is copied.
+
 ## Per-file header format
 
 Every first-party Zeus source file begins with an SPDX identifier,

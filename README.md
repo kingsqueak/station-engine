@@ -27,7 +27,9 @@ individually remain available under that license; the version 2 text is in
 [`LICENSE.GPL-2.0`](LICENSE.GPL-2.0). The SPE Expert 1.5K Taurus amplifier
 support under `Station.Engine.Hosting/SpeTaurus/` is **GPL-3.0-or-later** (its
 provenance is recorded in
-[`Station.Engine.Hosting/SpeTaurus/SOURCE.md`](Station.Engine.Hosting/SpeTaurus/SOURCE.md)).
+[`Station.Engine.Hosting/SpeTaurus/SOURCE.md`](Station.Engine.Hosting/SpeTaurus/SOURCE.md)),
+and so are the SimpleStudio mic effects and the USB receiver support under
+`SimpleHPSDR.IqSources/` (see [`ATTRIBUTIONS.md`](ATTRIBUTIONS.md)).
 The "or later" option on the GPL-2.0-or-later portions permits both engine
 compositions. Individual source files retain their stated licenses.
 

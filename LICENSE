@@ -21,6 +21,10 @@ SimpleHPSDR.Contracts/SimpleStudio.cs and SimpleHPSDR.Dsp.Tests/, are a port of
 Patch Prime's effects and are licensed under GPL-3.0-or-later as well; see
 ATTRIBUTIONS.md.
 
+The USB receiver support under SimpleHPSDR.IqSources/, with
+SimpleHPSDR.IqSources.Tests/ and tools/iq-bench/, is a port of SimpleScanner's
+radio code and is licensed under GPL-3.0-or-later as well; see ATTRIBUTIONS.md.
+
 Because the engine combines these, an engine distribution without the optional
 ASIO host bridge is conveyed under the GNU General Public License, version 3 or
 (at your option) any later version. Windows distributions that include the
