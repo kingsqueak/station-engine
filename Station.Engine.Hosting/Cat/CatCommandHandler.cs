@@ -257,7 +257,7 @@ internal sealed class CatCommandHandler
     {
         var state = _radio.Snapshot();
         _send(CatProtocol.Response("IF",
-            CatProtocol.BuildIfBody(state.VfoHz, state.Mode, _tx.IsMoxOn,
+            CatProtocol.BuildIfBody(state.VfoHz, state.Mode, _tx.IsMoxOnOrRigTransmitting,
                 RadioFrequencyResolver.IsExternalSplit(state))));
     }
 
@@ -273,7 +273,7 @@ internal sealed class CatCommandHandler
         }
         var state = _radio.Snapshot();
         _send(CatProtocol.Response("ZZIF",
-            CatProtocol.BuildZzIfBody(state.VfoHz, state.Mode, _tx.IsMoxOn,
+            CatProtocol.BuildZzIfBody(state.VfoHz, state.Mode, _tx.IsMoxOnOrRigTransmitting,
                 RadioFrequencyResolver.IsExternalSplit(state))));
     }
 
@@ -335,7 +335,7 @@ internal sealed class CatCommandHandler
     {
         if (args.Length == 0)
         {
-            _send(CatProtocol.Response("ZZTX", _tx.IsMoxOn ? "1" : "0"));
+            _send(CatProtocol.Response("ZZTX", _tx.IsMoxOnOrRigTransmitting ? "1" : "0"));
             return;
         }
         switch (args)

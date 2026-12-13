@@ -144,6 +144,7 @@ public sealed class TxService
         _radio.Disconnected += OnRadioDisconnected;
         _radio.P2Disconnected += OnRadioDisconnected;
         _hub.LastClientDisconnected += OnLastClientDisconnected;
+        _radio.RigKeyedChanged += OnRigKeyedChanged;
         _radio.TransmitSafetyStateChanging = OnTransmitSafetyStateChanging;
         _radio.ConfigureHardwareCwArmSafety(EvaluateHardwareCwArm);
         _radio.ConfigureTxDriveSafety(EvaluateDriveRequest);
@@ -154,6 +155,40 @@ public sealed class TxService
 
     public bool IsMoxOn { get { lock (_sync) return _moxOn; } }
     public bool IsTunOn { get { lock (_sync) return _tunOn; } }
+
+    // ---- a USB receiver with a rig link: MOX keys the rig (RigLinkService) ----------------------
+    // The engine's own transmitter is not involved: no DSP, no wire, none of the state above. Every
+    // arm below runs only while a USB receiver is the connected radio.
+
+    /// <summary>MOX as a program at the CAT or TCI server should be told it: this engine's own, or the
+    /// rig beside a USB receiver transmitting (keyed from here or at the rig).</summary>
+    public bool IsMoxOnOrRigTransmitting => IsMoxOn || _radio.IsRigTransmitting;
+
+    /// <summary>MOX as its button should show it: this engine's own, or the rig keyed from here.</summary>
+    public bool IsMoxOnOrRigKeyed => IsMoxOn || _radio.IsRigKeyed;
+
+    private bool TrySetRigMox(bool on, MoxSource source, out string? error)
+    {
+        if (on && _radio.ReceiveOnly)
+        {
+            error = _radio.TransmitUnavailableReason;
+            return false;
+        }
+        if (_radio.RigKeyer is not { } keyer)
+        {
+            error = on ? RadioService.NoTransmitterDenied : null;
+            return !on;
+        }
+        return keyer.TryKey(on, source, out error);
+    }
+
+    // The rig was keyed from here, or unkeyed (by request, or by the link itself: why says so).
+    private void OnRigKeyedChanged(bool keyed, MoxSource source, string? why)
+    {
+        BroadcastMoxState(moxOn: keyed, tunOn: false, source);
+        if (!keyed && why is not null)
+            _hub.Broadcast(new AlertFrame(AlertKind.TxTimeout, why));
+    }
     public bool MonitorOnTransmit => Volatile.Read(ref _monitorOnTransmit) != 0;
 
     private void SetMonitorOnTransmitUnsafe(bool enabled) =>
@@ -413,6 +448,16 @@ public sealed class TxService
         // unkeyed by this. _transitionSync is reentrant and TrySetMox takes it
         // itself, with the same _transitionSync -> _sync ordering used
         // throughout, so nesting here is safe.
+        if (_radio.IsIqSourceActive)
+        {
+            // The same rule for a rig keyed from the app's MOX button: nobody is left to unkey it.
+            if (_radio.RigKeyer is { KeyOwner: MoxSource.UI } keyer)
+            {
+                _log.LogWarning("tx.ui.gone unkeying the rig: last websocket client disconnected while keyed");
+                keyer.TryKey(false, MoxSource.UI, out _);
+            }
+            return;
+        }
         lock (_transitionSync)
         {
             MoxSource? owner;
@@ -1258,6 +1303,7 @@ public sealed class TxService
     /// </summary>
     public bool TrySetMox(bool on, MoxSource source, out string? error)
     {
+        if (_radio.IsIqSourceActive) return TrySetRigMox(on, source, out error);
         if (on) TransmitRequested?.Invoke(source);
         lock (_transitionSync)
         {
@@ -1340,6 +1386,11 @@ public sealed class TxService
         bool on,
         CancellationToken cancellationToken)
     {
+        if (_radio.IsIqSourceActive)
+        {
+            bool rigSuccess = TrySetRigMox(on, MoxSource.Cat, out string? rigError);
+            return (rigSuccess, rigError);
+        }
         if (on)
         {
             bool success = TrySetMox(true, MoxSource.Cat, out string? keyError);

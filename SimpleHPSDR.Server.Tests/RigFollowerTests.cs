@@ -22,6 +22,7 @@ public sealed class RigFollowerTests
         public long Requests;
         public long RequestFrequency(long hz) { FrequencySets.Add(hz); return ++Requests; }
         public long RequestMode(RigMode mode) { ModeSets.Add(mode); return ++Requests; }
+        public long RequestTransmit(bool on, bool data) => 0;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
         // What the rig says now, read after everything asked of it so far.

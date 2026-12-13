@@ -18,7 +18,7 @@ namespace SimpleHPSDR.Server.Tests;
 /// command that keys the rig.
 /// </summary>
 [Collection(EngineStores.Collection)]
-public sealed class RigLinkTciTests : IAsyncLifetime
+public sealed partial class RigLinkTciTests : IAsyncLifetime
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "shpsdr-rigtci-" + Guid.NewGuid().ToString("N"));
     private RadioService _radio = null!;
@@ -49,6 +49,8 @@ public sealed class RigLinkTciTests : IAsyncLifetime
         _rigSettings = new RigLinkSettingsStore(NullLogger<RigLinkSettingsStore>.Instance, Path.Combine(_dir, "rig.db"));
         _rig = new RigLinkService(
             NullLogger<RigLinkService>.Instance, NullLoggerFactory.Instance, _rigSettings, _radio, _dsp, _usbSettings);
+        _tx = new TxService(_radio, _dsp, hub, new RigKeyTestBandPlan(), NullLogger<TxService>.Instance);
+        _radio.RigKeyedChanged += (keyed, _, why) => { lock (_keyEvents) _keyEvents.Add((keyed, why)); };
         await _dsp.StartAsync(CancellationToken.None);
         await _rig.StartAsync(CancellationToken.None);
         await Task.Delay(300);      // ExecuteAsync yields first: wait until both have subscribed
@@ -61,8 +63,11 @@ public sealed class RigLinkTciTests : IAsyncLifetime
         try { await _dsp.StopAsync(CancellationToken.None); } catch { }
         foreach (var server in _servers)
         {
-            // Whatever a test did, in every test: nothing but frequencies and modes went to the server,
-            Assert.Empty(server.KeyingCommands);
+            // Whatever a test did, in every test: nothing but frequencies and modes went to the server, unless
+            // the test switched keying on; then trx for receiver 0 besides, and the rig is not left keyed.
+            if (!_keyingOn) Assert.Empty(server.KeyingCommands);
+            Assert.All(server.KeyingCommands, c => Assert.True(TciRigLink.IsKeyCommand(c), c));
+            Assert.False(server.KeyedByCommand, "the rig was left keyed");
             // and nothing was set while the rig transmitted.
             Assert.Empty(server.SetsWhileTransmitting);
             server.Dispose();

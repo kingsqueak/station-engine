@@ -39,8 +39,13 @@ namespace SimpleHPSDR.Server;
 /// While the rig transmits nothing is set. The server pushes <c>trx:0,true;</c> as the rig is
 /// keyed, and every frame already here is read before a set goes out.
 ///
-/// This link never keys the rig: it sends only the four commands above, and <see cref="SendAsync"/>
-/// refuses anything else (<c>trx:</c>, <c>tune:</c>, CW macros and the rest).
+/// Besides those four commands the link sends only <c>trx:0,true;</c> (or <c>trx:0,true,tci;</c>
+/// for the rig's data input) and <c>trx:0,false;</c>, and those only from the keying path
+/// (<see cref="RequestTransmit"/>), which is off unless the link was made with keying allowed.
+/// <see cref="SendAsync"/> refuses everything else (<c>tune:</c>, CW macros and the rest). An over
+/// keyed here is ended by this link: at the time-out, when the server's radio stops, when the
+/// connection is closed, and, if the connection broke while the rig was keyed, first thing when
+/// it is made again. (590Ctrl also unkeys when the client that keyed goes away.)
 /// </summary>
 internal sealed class TciRigLink : IRigControl
 {
@@ -54,11 +59,14 @@ internal sealed class TciRigLink : IRigControl
     internal const int ReadBackWaitMs = 800;        // a server that never reports what was set (under RigFollower.SettleMs)
     internal const int QuietAfterSetMs = 300;       // a poll taken before the set landed may still arrive
     internal const int MinSendGapMs = 50;           // a dragged dial: only the latest frequency matters
+    internal const int KeyConfirmMs = 1500;         // after trx:0,true, for the server to say the rig transmits
     private const int ReopenMs = 3000;
     private const int IdleWaitMs = 25;
 
     private readonly string _host;
     private readonly int _port;
+    private readonly bool _keyAllowed;
+    private readonly int _keyTimeoutMs;
     private readonly ILogger _log;
     private readonly CancellationTokenSource _stop = new();
     private Task _run = Task.CompletedTask;
@@ -70,6 +78,17 @@ internal sealed class TciRigLink : IRigControl
     private long? _wantHz;
     private RigMode? _wantMode;
     private long _requests;
+    private bool? _wantKey;             // a key or unkey asked for, not yet taken by the session loop
+    private bool _wantKeyData;
+    private long _keyRequests, _wantKeyNumber;
+    private long _keySeen;              // the session loop's: the latest key request it has taken up
+
+    // Keying. _keyed: trx:0,true went out from here and trx:0,false has not. _unkeyOwed outlives the
+    // session: the connection broke while the rig was keyed from here.
+    private bool _keyed, _keyConfirmed;
+    private volatile bool _unkeyOwed;
+    private long _keySentAt, _keyDeadline;
+    private string? _keyDropped;
 
     // ---- the session's state: touched only by the session loop ----
     private long _opened, _lastSend, _lastSet;
@@ -93,6 +112,8 @@ internal sealed class TciRigLink : IRigControl
     {
         _host = settings.Host;
         _port = settings.TciPort;
+        _keyAllowed = settings.KeyRig;
+        _keyTimeoutMs = settings.KeyTimeoutMs;
         _log = log;
     }
 
@@ -101,7 +122,8 @@ internal sealed class TciRigLink : IRigControl
     public event Action? Changed;
 
     private string Address => $"{_host}:{_port}";
-    private bool Transmitting => _trx || _tune;
+    // From the moment the key goes out: the server's own word for it comes a little later.
+    private bool Transmitting => _trx || _tune || _keyed;
 
     public void Start() => _run = Task.Run(() => RunAsync(_stop.Token));
 
@@ -128,6 +150,27 @@ internal sealed class TciRigLink : IRigControl
             if (s.State != RigLinkState.Connected || s.Transmitting || mode == RigMode.Unknown) return long.MaxValue;
             _wantMode = mode;
             number = ++_requests;
+        }
+        _wake?.TryWrite("");
+        return number;
+    }
+
+    public long RequestTransmit(bool on, bool data)
+    {
+        long number = 0;
+        lock (_wantLock)
+        {
+            if (on)
+            {
+                if (!_keyAllowed || _snapshot.State != RigLinkState.Connected) return 0;
+                _wantKey = true;
+                _wantKeyData = data;
+                number = _wantKeyNumber = ++_keyRequests;
+            }
+            else
+            {
+                _wantKey = false;       // the latest wins: an unkey takes back a key not yet sent
+            }
         }
         _wake?.TryWrite("");
         return number;
@@ -283,6 +326,20 @@ internal sealed class TciRigLink : IRigControl
         _frames = frames.Reader;
         _wake = frames.Writer;
         _ = Task.Run(() => ReadLoopAsync(ws, frames.Writer), CancellationToken.None);
+        try
+        {
+            await SessionLoopAsync(ws, frames.Reader, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Leaving (the link closed, the engine stopping, the connection breaking): an over keyed here
+            // ends here, if the server can still be told.
+            if (_keyed) await UnkeyAsync(ws, null, leaving: true).ConfigureAwait(false);
+        }
+    }
+
+    private async Task SessionLoopAsync(ClientWebSocket ws, ChannelReader<string> reader, CancellationToken ct)
+    {
         Task<bool>? waiting = null;
         while (true)
         {
@@ -290,15 +347,16 @@ internal sealed class TciRigLink : IRigControl
             // What the server has said comes first: a trx:0,true already here must stop a set from going out.
             Drain();
             if (_refusal is not null) throw new InvalidOperationException(_refusal);
-            if (frames.Reader.Completion.IsCompleted)
+            if (reader.Completion.IsCompleted)
                 throw new IOException(ws.CloseStatus is null ? "the connection broke" : "the server closed the connection");
 
             long now = Environment.TickCount64;
             SettleReadBack(now);
+            await ServiceKeyAsync(ws, now, ct).ConfigureAwait(false);
             await SendWantedAsync(ws, now, ct).ConfigureAwait(false);
             PublishCurrent(now);
 
-            waiting ??= frames.Reader.WaitToReadAsync(ct).AsTask();
+            waiting ??= reader.WaitToReadAsync(ct).AsTask();
             await Task.WhenAny(waiting, Task.Delay(IdleWaitMs, ct)).ConfigureAwait(false);
             if (waiting.IsCompleted)
             {
@@ -332,7 +390,84 @@ internal sealed class TciRigLink : IRigControl
         _readBackHz = null;
         _readBackMode = null;
         _refusal = null;
+        _keyed = _keyConfirmed = false;         // _unkeyOwed is not the session's: see ServiceKeyAsync
         DropWants();
+    }
+
+    // ---- keying ----------------------------------------------------------------------------------
+
+    // Each pass of the session loop: what was asked, and the ways an over is ended from here.
+    private async Task ServiceKeyAsync(ClientWebSocket ws, long now, CancellationToken ct)
+    {
+        bool? want;
+        bool data;
+        lock (_wantLock)
+        {
+            (want, data) = (_wantKey, _wantKeyData);
+            _wantKey = null;
+            // Taken up, whatever comes of it: an unkey that overtook the key counts as that key's end too.
+            _keySeen = _wantKeyNumber;
+        }
+        if (want == true && !IsConnected(now) && !_keyed) _keyDropped = "The rig stopped answering.";
+        if (!Listened(now)) return;
+        if (_unkeyOwed && !_keyed)
+        {
+            // The connection broke while the rig was keyed from here: unkey before anything else.
+            await SendAsync(ws, "trx:0,false;", ct, key: true).ConfigureAwait(false);
+            _unkeyOwed = false;
+            _log.LogWarning("rig.link tci {Address}: the rig was left keyed when the connection broke; unkey sent", Address);
+        }
+        if (want == false)
+        {
+            // Only an over keyed from here: one keyed at the rig, or by another program at the server, is not ours.
+            if (_keyed) await UnkeyAsync(ws, null).ConfigureAwait(false);
+        }
+        else if (want == true && !_keyed && IsConnected(now))
+        {
+            // Marked before the send: if the send fails half way, the unkey is still owed.
+            _keyed = true;
+            _unkeyOwed = true;
+            _keyConfirmed = false;
+            _keyDropped = null;
+            _keySentAt = now;
+            _keyDeadline = now + _keyTimeoutMs;
+            DropWants();        // nothing is set from here on
+            string command = data ? "trx:0,true,tci;" : "trx:0,true;";
+            _log.LogInformation("rig.link tci keying the rig ({Cmd})", command);
+            await SendAsync(ws, command, ct, key: true).ConfigureAwait(false);
+            return;
+        }
+
+        if (!_keyed) return;
+        if (_trx) _keyConfirmed = true;
+        if (_running == false)
+            await UnkeyAsync(ws, "The TCI server's radio stopped while it was keyed from here.").ConfigureAwait(false);
+        else if (now >= _keyDeadline)
+            await UnkeyAsync(ws, $"Transmit was ended by the {_keyTimeoutMs / 1000} second time-out (Configuration > Rig).").ConfigureAwait(false);
+        else if (!_trx && _keyConfirmed)
+            await UnkeyAsync(ws, "The rig went back to receive by itself.").ConfigureAwait(false);
+        else if (!_trx && now - _keySentAt >= KeyConfirmMs)
+            await UnkeyAsync(ws, "The rig did not go to transmit.").ConfigureAwait(false);
+    }
+
+    private async Task UnkeyAsync(ClientWebSocket ws, string? dropped, bool leaving = false)
+    {
+        bool was = _keyed;
+        _keyed = false;
+        _keyConfirmed = false;
+        _keyDropped = dropped;
+        if (was) _unkeyOwed = true;         // until the unkey is sent
+        try
+        {
+            // Not under the session's token: it may be cancelled already, and this must still go out.
+            using var quick = new CancellationTokenSource(leaving ? 500 : 2000);
+            await SendAsync(ws, "trx:0,false;", quick.Token, key: true).ConfigureAwait(false);
+            _unkeyOwed = false;
+        }
+        catch when (leaving) { /* the connection is gone: the unkey is owed, and sent when it is made again */ }
+        _askAfterOver = true;
+        if (was)
+            _log.LogInformation("rig.link tci unkeyed the rig{Why}", dropped is null ? "" : ": " + dropped);
     }
 
     private void DropWants()
@@ -430,10 +565,18 @@ internal sealed class TciRigLink : IRigControl
         }
     }
 
-    private async Task SendAsync(ClientWebSocket ws, string command, CancellationToken ct)
+    /// <summary>The commands the keying path writes, and nothing else does.</summary>
+    internal static bool IsKeyCommand(string command) =>
+        command is "trx:0,true;" or "trx:0,true,tci;" or "trx:0,false;";
+
+    private async Task SendAsync(ClientWebSocket ws, string command, CancellationToken ct, bool key = false)
     {
-        // Keying the rig is not this link's business: trx:, tune: and every other command are refused.
-        if (!IsAllowed(command))
+        // A frequency, a mode, a read of them; from the keying path, trx for receiver 0. Keying needs the
+        // operator's leave; unkeying never does. tune:, CW macros and every other command are refused.
+        bool allowed = key
+            ? IsKeyCommand(command) && (_keyAllowed || command == "trx:0,false;")
+            : IsAllowed(command);
+        if (!allowed)
             throw new InvalidOperationException($"The rig link does not send \"{command}\".");
         await ws.SendAsync(Encoding.ASCII.GetBytes(command), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
         _lastSend = Environment.TickCount64;
@@ -574,6 +717,9 @@ internal sealed class TciRigLink : IRigControl
                 Transmitting = Transmitting,
                 DataModes = DataModes,
                 ReadBack = _readBack,
+                Keyed = _keyed,
+                KeyDropped = _keyDropped,
+                KeySeen = _keySeen,
             };
         }
         else if (_running == false)
@@ -583,6 +729,8 @@ internal sealed class TciRigLink : IRigControl
                 State = RigLinkState.PoweredOff,
                 Model = _device,
                 ReadBack = _readBack,
+                KeyDropped = _keyDropped,
+                KeySeen = _keySeen,
                 Message = $"The TCI server at {Address} says its radio is stopped (not connected to the rig, or switched off).",
             };
         }

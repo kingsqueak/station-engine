@@ -31,7 +31,13 @@ namespace SimpleHPSDR.Server;
 /// after an IF answer that says "receiving": the transmit state is then a few milliseconds
 /// old, whether or not the rig reports its keying by itself.
 ///
-/// This link never keys the rig: no TX command is built here, and <see cref="Send"/> refuses one.
+/// Keying (<see cref="RequestTransmit"/>) is off unless the link was made with it allowed. Then
+/// <c>TX;</c> (the microphone) or <c>TX1;</c> (the data input; a rig that refuses it gets
+/// <c>TX;</c>) keys the rig and <c>RX;</c> unkeys it. Nothing else that transmits is ever sent
+/// (no <c>TX2;</c>, the rig's tune carrier): <see cref="Send"/> refuses it. An over keyed here is
+/// ended by this link whatever happens to whoever asked for it: at the time-out, when the rig
+/// stops answering (<c>RX;</c> is sent blind), when the port is closed, and, if the port failed
+/// while the rig was keyed, as the first thing on the port when it opens again.
 /// </summary>
 internal sealed class KenwoodRigLink : IRigControl
 {
@@ -50,10 +56,15 @@ internal sealed class KenwoodRigLink : IRigControl
     private const int BootIdTries = 15;         // a rig switched on takes a while to answer ID
     private const int IdleWaitMs = 25;
     private const int NoSuchLine = 25;          // ENOTTY: the device has no modem lines (a pseudo-terminal)
+    private const int KeyAnswerMs = 50;         // after TX, for the rig's "?;" if it has no such command
+    internal const int KeySettleMs = 400;       // after TX: an IF answer already on its way may still say "receiving"
+    internal const string KeyCommand = "TX;", DataKeyCommand = "TX1;", UnkeyCommand = "RX;";
 
     private readonly string _portName;
     private readonly int _baud;
     private readonly bool _rts;
+    private readonly bool _keyAllowed;
+    private readonly int _keyTimeoutMs;
     private readonly ILogger _log;
     private readonly CancellationTokenSource _stop = new();
     private Task _run = Task.CompletedTask;
@@ -67,10 +78,14 @@ internal sealed class KenwoodRigLink : IRigControl
     private long? _wantHz;
     private RigMode? _wantMode;
     private long _requests;
+    private bool? _wantKey;             // a key or unkey asked for, not yet taken by the session loop
+    private bool _wantKeyData;
+    private long _keyRequests, _wantKeyNumber;
+    private long _keySeen;              // the session loop's: the latest key request it has taken up
 
     // ---- the session's state: touched only by the session loop ----
     private enum Phase { Probe, Off, Identify, Sync, Connected }
-    private readonly record struct Cmd(string Text, bool IsQuery, long ReadBack = 0)
+    private readonly record struct Cmd(string Text, bool IsQuery, long ReadBack = 0, bool Key = false)
     {
         public string Prefix => Text.TrimEnd(';');
     }
@@ -96,11 +111,21 @@ internal sealed class KenwoodRigLink : IRigControl
     private char _aiOriginal;
     private bool _aiSet, _aiSupported = true;
 
+    // Keying. _keyed: TX went out from here and RX has not. _unkeyOwed outlives the session: the port
+    // failed while the rig was keyed from here, so RX is the first thing written when it opens again.
+    private bool _keyPending, _keyPendingData, _keyed, _keyConfirmed, _noDataKey;
+    private volatile bool _unkeyOwed;
+    private long _keySentAt, _keyDeadline;
+    private string? _keyDropped;
+    private string? _keyRefused;        // the rig answered an error to the key command: unkey, with this said
+
     public KenwoodRigLink(RigLinkSettings settings, ILogger log)
     {
         _portName = settings.Port;
         _baud = settings.Baud;
         _rts = settings.Rts;
+        _keyAllowed = settings.KeyRig;
+        _keyTimeoutMs = settings.KeyTimeoutMs;
         _log = log;
     }
 
@@ -133,6 +158,27 @@ internal sealed class KenwoodRigLink : IRigControl
             if (s.State != RigLinkState.Connected || s.Transmitting || mode == RigMode.Unknown) return long.MaxValue;
             _wantMode = mode;
             number = ++_requests;
+        }
+        _wake?.TryWrite("");
+        return number;
+    }
+
+    public long RequestTransmit(bool on, bool data)
+    {
+        long number = 0;
+        lock (_wantLock)
+        {
+            if (on)
+            {
+                if (!_keyAllowed || _snapshot.State != RigLinkState.Connected) return 0;
+                _wantKey = true;
+                _wantKeyData = data;
+                number = _wantKeyNumber = ++_keyRequests;
+            }
+            else
+            {
+                _wantKey = false;       // the latest wins: an unkey takes back a key not yet sent
+            }
         }
         _wake?.TryWrite("");
         return number;
@@ -225,6 +271,13 @@ internal sealed class KenwoodRigLink : IRigControl
             try { port.DiscardInBuffer(); } catch { }
             _log.LogInformation("rig.link kenwood port={Port} open at {Baud} baud, RTS {Rts}, DTR off",
                 _portName, _baud, _rts ? "on" : "off");
+            if (_unkeyOwed)
+            {
+                // The port failed while the rig was keyed from here: unkey before anything else is said.
+                port.Write(";" + UnkeyCommand);
+                _unkeyOwed = false;
+                _log.LogWarning("rig.link kenwood port={Port}: the rig was left keyed when the port failed; RX sent", _portName);
+            }
             return port;
         }
         catch
@@ -310,7 +363,10 @@ internal sealed class KenwoodRigLink : IRigControl
                     _inFlight = null;
                     if (late.IsQuery) _log.LogDebug("rig.link kenwood no answer to {Cmd}", late.Text);
                 }
+                ServiceKey(port, now);
                 Tick(now);
+                if (_phase != Phase.Connected && (_keyed || _keyPending))
+                    Unkey(port, now, "The rig stopped answering while it was keyed from here.");
                 if (_inFlight is null && Next(now) is { } cmd) Send(port, cmd, now);
                 PublishCurrent(now);
 
@@ -327,8 +383,91 @@ internal sealed class KenwoodRigLink : IRigControl
         }
         finally
         {
+            // Leaving (the link closed, the engine stopping, the port failing): an over keyed here ends here.
+            if (_keyed) Unkey(port, Environment.TickCount64, null, leaving: true);
+            _keyPending = false;
             RestoreAutoInformation(port);
         }
+    }
+
+    // ---- keying --------------------------------------------------------------------------------
+
+    // Each pass of the session loop: what was asked, and the three ways an over is ended from here.
+    private void ServiceKey(SerialPort port, long now)
+    {
+        bool? want;
+        bool data;
+        lock (_wantLock)
+        {
+            (want, data) = (_wantKey, _wantKeyData);
+            _wantKey = null;
+            // Taken up, whatever comes of it: an unkey that overtook the key counts as that key's end too.
+            _keySeen = _wantKeyNumber;
+        }
+        if (want == false)
+        {
+            // Only an over keyed from here: one keyed at the rig is the operator's own.
+            if (_keyed || _keyPending) Unkey(port, now, null);
+        }
+        else if (want == true && !_keyed)
+        {
+            _keyDropped = null;
+            if (_phase == Phase.Connected)
+            {
+                _keyPending = true;
+                _keyPendingData = data;
+            }
+            else
+            {
+                _keyDropped = "The rig stopped answering.";
+            }
+        }
+
+        if (!_keyed) return;
+        if (_keyRefused is { } refused)
+        {
+            // RX all the same: an error that belonged to an earlier command would leave the rig keyed.
+            _keyRefused = null;
+            Unkey(port, now, refused);
+        }
+        else if (now >= _keyDeadline)
+            Unkey(port, now, $"Transmit was ended by the {_keyTimeoutMs / 1000} second time-out (Configuration > Rig).");
+        else if (!_tx)
+            // IF or the rig's own RX frame says it is receiving, past the moment an old answer could explain.
+            Unkey(port, now, _keyConfirmed
+                ? "The rig went back to receive by itself."
+                : "The rig did not go to transmit.");
+    }
+
+    // RX goes out at once, not behind a command still waiting for its answer: nothing delays an unkey.
+    private void Unkey(SerialPort port, long now, string? dropped, bool leaving = false)
+    {
+        bool was = _keyed;
+        _keyPending = false;
+        _keyed = false;
+        _keyConfirmed = false;
+        _keyRefused = null;
+        _keyDropped = dropped;
+        if (was) _unkeyOwed = true;         // until RX is on the wire
+        // A key command still waiting for its answer is over with: an error that comes now must not be
+        // taken for "try the plain command" and key the rig again behind this unkey.
+        if (_inFlight is { Key: true }) _inFlight = null;
+        try
+        {
+            port.Write(UnkeyCommand);
+            if (leaving) port.BaseStream.Flush();
+            _unkeyOwed = false;
+        }
+        catch when (leaving) { /* the port is gone: RX is owed, and sent when it opens again */ }
+        _receivingJustSeen = false;
+        if (_inFlight is null)
+        {
+            _inFlight = new Cmd(UnkeyCommand, false);
+            _inFlightDeadline = now + SetGapMs + 1;
+        }
+        _nextIf = now;      // the rig says when it is receiving again; nothing is set before that
+        if (was)
+            _log.LogInformation("rig.link kenwood unkeyed the rig{Why}", dropped is null ? "" : ": " + dropped);
     }
 
     private void ResetSession(long now)
@@ -349,6 +488,8 @@ internal sealed class KenwoodRigLink : IRigControl
         _dataSupported = true;
         _dataRefusals = 0;
         _noDataIn.Clear();
+        _keyPending = _keyed = _keyConfirmed = _noDataKey = false;     // _unkeyOwed is not the session's: see Open
+        _keyRefused = null;
         DropWants();
     }
 
@@ -402,6 +543,13 @@ internal sealed class KenwoodRigLink : IRigControl
     // The next command to send, or null: what is queued, then what the follower wants set, then the polls.
     private Cmd? Next(long now)
     {
+        if (_keyPending)
+        {
+            // Ahead of everything queued: the sets among it are dropped as this goes out.
+            _keyPending = false;
+            if (_phase == Phase.Connected && !_keyed)
+                return new Cmd(_keyPendingData && !_noDataKey ? DataKeyCommand : KeyCommand, false, Key: true);
+        }
         if (_queue.TryDequeue(out var queued)) return queued;
         if (_phase is not (Phase.Sync or Phase.Connected)) return null;
 
@@ -471,9 +619,22 @@ internal sealed class KenwoodRigLink : IRigControl
 
     private void Send(SerialPort port, Cmd cmd, long now)
     {
-        // Keying the rig is not this step's business: nothing here builds a TX command, and none gets out.
-        if (cmd.Text.StartsWith("TX", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The rig link sends no transmit command.");
+        // Only the keying path transmits, only when the operator allowed it, and only with these two
+        // commands: nothing else that starts with TX (TX2 is the rig's tune carrier) gets out.
+        if (cmd.Text.StartsWith("TX", StringComparison.OrdinalIgnoreCase)
+            && !(cmd.Key && _keyAllowed && _phase == Phase.Connected && cmd.Text is KeyCommand or DataKeyCommand))
+            throw new InvalidOperationException($"The rig link does not send \"{cmd.Text}\".");
+        if (cmd.Key)
+        {
+            // Marked before the write: if the write fails half way, RX is still owed.
+            _keyed = true;
+            _unkeyOwed = true;
+            _keyConfirmed = false;
+            _keySentAt = now;
+            _keyDeadline = now + _keyTimeoutMs;
+            SetTransmitting(true, now);     // nothing is set from here on; the queue's sets are dropped
+            _log.LogInformation("rig.link kenwood keying the rig ({Cmd})", cmd.Text);
+        }
         port.Write(cmd.Text);
         _receivingJustSeen = false;
         if (cmd.Text == "AI2;") _aiSet = true;
@@ -484,7 +645,8 @@ internal sealed class KenwoodRigLink : IRigControl
         }
         _inFlight = cmd;
         long wireMs = cmd.Text.Length * 10_000L / Math.Max(_baud, 1) + 1;
-        _inFlightDeadline = now + wireMs + (cmd.IsQuery ? ReplyTimeoutMs : SetGapMs);
+        // A refused key command must be known for what it is: its error is waited for a little longer.
+        _inFlightDeadline = now + wireMs + (cmd.IsQuery ? ReplyTimeoutMs : cmd.Key ? KeyAnswerMs : SetGapMs);
         if (_log.IsEnabled(LogLevel.Trace)) _log.LogTrace("rig.link kenwood > {Cmd}", cmd.Text);
     }
 
@@ -562,6 +724,9 @@ internal sealed class KenwoodRigLink : IRigControl
             case "IF":
                 if (!KenwoodCat.TryParseIf(frame, out var info)) break;
                 _ifSeen = true;
+                // Just after TX went out from here, an answer to an IF sent before it still says "receiving".
+                if (_keyed && !info.Transmitting && now - _keySentAt < KeySettleMs) break;
+                if (_keyed && info.Transmitting) _keyConfirmed = true;
                 SetTransmitting(info.Transmitting, now);
                 if (info.Transmitting) break;       // in split this is the transmit frequency
                 _receivingJustSeen = true;
@@ -588,6 +753,7 @@ internal sealed class KenwoodRigLink : IRigControl
                 break;
 
             case "TX":
+                if (_keyed) _keyConfirmed = true;
                 SetTransmitting(true, now);
                 break;
 
@@ -658,6 +824,18 @@ internal sealed class KenwoodRigLink : IRigControl
                 break;
             case "ID;":
                 break;      // asked again by Tick (a rig still starting up)
+            case DataKeyCommand:
+                // A rig with no data keying command: its plain one, now and from here on.
+                _log.LogInformation("rig.link kenwood the rig refused {Cmd}: keying with {Plain}", DataKeyCommand, KeyCommand);
+                _noDataKey = true;
+                if (!_keyed) break;     // unkeyed meanwhile: nothing is keyed again
+                _keyed = false;         // _unkeyOwed stays: the plain command follows at once, or RX does
+                _keyPending = true;
+                _keyPendingData = false;
+                break;
+            case KeyCommand:
+                if (_keyed) _keyRefused = "The rig refused the transmit command.";
+                break;
             case "AI;" or "AI2;":
                 if (_aiSupported) _log.LogInformation("rig.link kenwood the rig refused {Cmd}: following by polling only", c.Text);
                 _aiSupported = false;
@@ -772,12 +950,17 @@ internal sealed class KenwoodRigLink : IRigControl
                 DataModes = _dataSupported,
                 ReadBack = _readBack,
                 Message = _function == '2' ? "The rig is on a memory channel: it can't be tuned from here." : null,
+                Keyed = _keyed || _keyPending,
+                KeyDropped = _keyDropped,
+                KeySeen = _keySeen,
             },
             Phase.Off => new RigSnapshot
             {
                 State = RigLinkState.PoweredOff,
                 Model = _model,
                 ReadBack = _readBack,
+                KeyDropped = _keyDropped,
+                KeySeen = _keySeen,
                 Message = "The rig is switched off.",
             },
             Phase.Probe when now - _opened > OpeningGraceMs => new RigSnapshot
@@ -785,10 +968,12 @@ internal sealed class KenwoodRigLink : IRigControl
                 State = RigLinkState.NotAnswering,
                 Model = _model,
                 ReadBack = _readBack,
+                KeyDropped = _keyDropped,
+                KeySeen = _keySeen,
                 Message = $"No answer from the rig on {_portName}. Is it switched on, and is its USB port speed "
                     + $"(menu 68 on a TS-590SG, 62 on a TS-590S) {_baud}?",
             },
-            _ => new RigSnapshot { State = RigLinkState.Opening, Model = _model, ReadBack = _readBack },
+            _ => new RigSnapshot { State = RigLinkState.Opening, Model = _model, ReadBack = _readBack, KeyDropped = _keyDropped, KeySeen = _keySeen },
         };
         Publish(next);
     }

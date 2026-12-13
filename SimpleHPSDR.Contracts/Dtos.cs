@@ -1546,6 +1546,11 @@ public sealed record StateDto(
     // muted and the app marks its display.
     string? RigLink = null,
     bool RigTransmitting = false,
+    // RigKeyAvailable: MOX keys that rig through the link (the operator switched "key the rig" on and
+    // the rig answers); the app then shows MOX though TransmitAvailable is false. RigKeyed is true
+    // while the rig is keyed from here.
+    bool RigKeyAvailable = false,
+    bool RigKeyed = false,
 
     // ---- VFO lock (Thetis chkVFOLock) ----
     // Pure software guard: when true, operator dial tuning (panadapter click,

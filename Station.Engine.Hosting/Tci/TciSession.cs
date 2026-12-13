@@ -377,7 +377,7 @@ public sealed class TciSession : IDisposable
         var commands = TciHandshake.BuildHandshake(
             state,
             state.SampleRate,
-            _tx.IsMoxOn,
+            _tx.IsMoxOnOrRigTransmitting,
             _tx.IsTunOn,
             _lastDrivePercent,
             CurrentTransverterSettings);
@@ -1185,7 +1185,7 @@ public sealed class TciSession : IDisposable
 
         if (args.Length == 1)
         {
-            Send(TciProtocol.Command("trx", rx, _tx.IsMoxOn));
+            Send(TciProtocol.Command("trx", rx, _tx.IsMoxOnOrRigTransmitting));
             return;
         }
 
@@ -1221,7 +1221,9 @@ public sealed class TciSession : IDisposable
         // client to think MOX is on when it isn't. MSHV tolerates redundant
         // echoes — it does not tolerate desynchronised state.
         _tx.TrySetMox(on, MoxSource.Tci, out _);
-        Send(TciProtocol.Command("trx", rx, _tx.IsMoxOn));
+        // Beside a USB receiver: whether the rig is keyed from here, not what the rig last reported
+        // (still "transmitting" for a moment after an unkey).
+        Send(TciProtocol.Command("trx", rx, _tx.IsMoxOnOrRigKeyed));
     }
 
     private void HandleTune(string[] args)

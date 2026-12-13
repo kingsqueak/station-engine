@@ -48,6 +48,11 @@ internal sealed class FakeTciServer : IDisposable
     public bool NoReady { get; set; }
     /// <summary>Does not answer reads: only broadcasts what changed.</summary>
     public bool NoReads { get; set; }
+    /// <summary>Take trx:0,true without a word and stay in receive.</summary>
+    public bool DeafKey { get; set; }
+    public bool Transmitting { get { lock (_sync) return _trx; } }
+    /// <summary>Transmitting because a client's trx said so, and that client is still here.</summary>
+    public bool KeyedByCommand { get { lock (_sync) return _trx && _keyedBy is not null; } }
     /// <summary>After a frequency set, broadcasts a poll of the rig taken before the set landed (the old
     /// frequency), then the new one again: what a server polling its rig can do.</summary>
     public bool StalePoll { get; set; }
@@ -94,7 +99,7 @@ internal sealed class FakeTciServer : IDisposable
 
     public void Key(bool on, bool tune = false)
     {
-        lock (_sync) { if (tune) _tune = on; else _trx = on; }
+        lock (_sync) { if (tune) _tune = on; else { _trx = on; _keyedBy = null; } }
         string word = on ? "true" : "false";
         if (tune) Broadcast("TUNE:0", $"tune:0,{word};");
         else Broadcast("TRX:0", $"trx:0,{word};");
@@ -257,8 +262,15 @@ internal sealed class FakeTciServer : IDisposable
             foreach (string part in text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 await HandleAsync(client, part + ";");
         }
-        lock (_sync) _clients.Remove(client);
+        lock (_sync)
+        {
+            _clients.Remove(client);
+            // As 590Ctrl: the client that keyed the rig went away, so the rig is unkeyed.
+            if (_keyedBy == client) { _keyedBy = null; _trx = false; _sent["TRX:0"] = "trx:0,false;"; }
+        }
     }
+
+    private Client? _keyedBy;
 
     private async Task HandleAsync(Client client, string command)
     {
@@ -276,6 +288,18 @@ internal sealed class FakeTciServer : IDisposable
             _received.Add(command);
             oldVfo = _vfo;
             if (name is not ("vfo" or "modulation")) _keying.Add(command);
+            if (name == "trx" && args is ["0"] && _running)
+                replies.Add($"trx:0,{(_trx ? "true" : "false")};");
+            else if (name == "trx" && args.Length >= 2 && args[0] == "0" && _running && bool.TryParse(args[1], out bool keyOn))
+            {
+                // As 590Ctrl: the rig is told, and its answer is broadcast to everyone.
+                if (!(keyOn && DeafKey))
+                {
+                    _trx = keyOn;
+                    _keyedBy = keyOn ? client : null;
+                    broadcasts.Add(("TRX:0", $"trx:0,{(keyOn ? "true" : "false")};"));
+                }
+            }
             if (IsSet(command) && (_trx || _tune)) _setsWhileTransmitting.Add(command);
             if (name == "vfo" && args is ["0", "0"] && !NoReads && _running)
                 replies.Add($"vfo:0,0,{_vfo};");

@@ -104,18 +104,44 @@ public sealed partial class RadioService
     private volatile string? _rigLinkState;
     private volatile bool _rigTransmitting;
 
-    /// <summary>True while the rig beside a USB receiver is keyed, as its link last reported.</summary>
-    public bool IsRigTransmitting => _rigTransmitting;
+    private volatile bool _rigKeyAvailable;
+    private volatile bool _rigKeyed;
+    private volatile IRigKeyer? _rigKeyer;
+
+    /// <summary>True while the rig beside a USB receiver is keyed, as its link last reported, or is being
+    /// keyed from here. What the engine's CAT and TCI servers tell their programs.</summary>
+    public bool IsRigTransmitting => _iqActive && (_rigTransmitting || _rigKeyed);
+
+    /// <summary>True while the rig is keyed from here (MOX, or a program at the CAT or TCI server).</summary>
+    public bool IsRigKeyed => _iqActive && _rigKeyed;
+
+    /// <summary>The rig link, while its service runs: what MOX is handed to when a USB receiver is the radio.</summary>
+    internal IRigKeyer? RigKeyer { get => _rigKeyer; set => _rigKeyer = value; }
+
+    /// <summary>The rig was keyed from here, or unkeyed: (keyed, who asked, why if the link ended the over
+    /// itself). Raised after the state was published. TxService tells the app's MOX button.</summary>
+    internal event Action<bool, MoxSource, string?>? RigKeyedChanged;
+
+    /// <summary>Called by RigLinkService when an over it keyed begins or ends.</summary>
+    internal void SetRigKeyed(bool keyed, MoxSource source, string? why)
+    {
+        if (_rigKeyed == keyed) return;
+        _rigKeyed = keyed;
+        Mutate(s => s);
+        try { RigKeyedChanged?.Invoke(keyed, source, why); }
+        catch (Exception ex) { _log.LogDebug(ex, "rig key listener threw"); }
+    }
 
     /// <summary>
     /// The rig link's state for the app (<see cref="StateDto.RigLink"/>, <see cref="StateDto.RigTransmitting"/>).
     /// Publishes the state when either changed.
     /// </summary>
-    internal void SetRigLinkState(string? state, bool transmitting)
+    internal void SetRigLinkState(string? state, bool transmitting, bool keyAvailable = false)
     {
-        if (_rigLinkState == state && _rigTransmitting == transmitting) return;
+        if (_rigLinkState == state && _rigTransmitting == transmitting && _rigKeyAvailable == keyAvailable) return;
         _rigLinkState = state;
         _rigTransmitting = transmitting;
+        _rigKeyAvailable = keyAvailable;
         Mutate(s => s);
     }
 

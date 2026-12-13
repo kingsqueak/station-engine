@@ -8,9 +8,13 @@ namespace SimpleHPSDR.Server;
 // The rig link: an analog transceiver controlled beside a USB receiver. The receiver is the
 // source of IQ, the rig is the transmitter, and the two are kept on one frequency and mode.
 //
-// IRigControl is one kind of link to a rig (Kenwood serial CAT here; a TCI client, rigctld and
+// IRigControl is one kind of link to a rig (Kenwood serial CAT, a TCI client; rigctld and
 // flrig come later). It only talks to the rig: it reports what the rig says and passes on what
 // it is asked to set. Deciding who follows whom is RigFollower's job, the same for every kind.
+//
+// A link can also key the rig (RequestTransmit), when the operator has allowed it. Whoever
+// asked, the link itself ends the over: at the time-out, when the rig stops answering, and
+// when the link is closed.
 
 /// <summary>A rig's mode as the rig names it. The engine's own modes map onto these (<see cref="RigModeMap"/>).</summary>
 public enum RigMode : byte
@@ -56,6 +60,14 @@ public sealed record RigSnapshot
     /// shows the outcome of: the frequency and mode here were read from the rig after that request was
     /// carried out. A report older than a request says nothing about whether the rig took it.</summary>
     public long ReadBack { get; init; }
+    /// <summary>This link has keyed the rig (<see cref="IRigControl.RequestTransmit"/>) and has not unkeyed it.</summary>
+    public bool Keyed { get; init; }
+    /// <summary>Why the link itself ended the last over it keyed (the time-out, a rig that did not go to
+    /// transmit or went back by itself). Null while keyed, and after an over ended as asked.</summary>
+    public string? KeyDropped { get; init; }
+    /// <summary>The number of the latest key request (<see cref="IRigControl.RequestTransmit"/>) the link has
+    /// taken up: from then on <see cref="Keyed"/> and <see cref="KeyDropped"/> are about that request.</summary>
+    public long KeySeen { get; init; }
 }
 
 public interface IRigControl : IAsyncDisposable
@@ -82,6 +94,25 @@ public interface IRigControl : IAsyncDisposable
 
     /// <summary>Set the rig's mode, under the same rules as <see cref="RequestFrequency"/>.</summary>
     long RequestMode(RigMode mode);
+
+    /// <summary>
+    /// Key the rig (<paramref name="on"/>) or unkey it. <paramref name="data"/>: transmit from the rig's
+    /// data input (its USB or accessory audio), not its microphone. Keying is refused (false) unless the
+    /// link was made with keying allowed and the rig is connected; <see cref="RigSnapshot.Keyed"/> then
+    /// shows the over, and <see cref="RigSnapshot.KeyDropped"/> says why if the link ended it itself.
+    /// Unkeying is never refused; it is sent only for an over this link keyed.
+    /// Returns the key request's number (see <see cref="RigSnapshot.KeySeen"/>), 0 when keying is refused;
+    /// for an unkey the value means nothing.
+    /// </summary>
+    long RequestTransmit(bool on, bool data);
+}
+
+/// <summary>What keys the rig beside a USB receiver: <see cref="RigLinkService"/>, as the transmit path sees it.</summary>
+public interface IRigKeyer
+{
+    bool TryKey(bool on, MoxSource source, out string? error);
+    /// <summary>Who keyed the rig from here; null while it is not keyed from here.</summary>
+    MoxSource? KeyOwner { get; }
 }
 
 /// <summary>The engine's modes against a rig's.</summary>

@@ -103,7 +103,7 @@ public static class TxControlEndpoints
             log.LogInformation("api.tx.mox on={On}", req.On);
             var ok = tx.TrySetMox(req.On, out var err);
             if (!ok) return Results.Conflict(new { error = err });
-            return Results.Ok(new { moxOn = tx.IsMoxOn });
+            return Results.Ok(new { moxOn = tx.IsMoxOnOrRigKeyed });
         });
 
         // CW keyer (zeus-drf). Body: { text, wpm?, expectedAbortSeq?, receiver? }.

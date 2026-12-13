@@ -22,6 +22,8 @@ public static class RigLinkEndpoints
                 return Results.BadRequest(new { error = $"baud must be one of {string.Join(", ", RigLinkSettings.BaudRates)}." });
             if (change.CwOffsetHz is { } offset && Math.Abs(offset) > RigLinkSettings.MaxCwOffsetHz)
                 return Results.BadRequest(new { error = $"cwOffsetHz must be between -{RigLinkSettings.MaxCwOffsetHz} and {RigLinkSettings.MaxCwOffsetHz}." });
+            if (change.KeyTimeoutSec is { } seconds && seconds is < RigLinkSettings.MinKeyTimeoutSec or > RigLinkSettings.MaxKeyTimeoutSec)
+                return Results.BadRequest(new { error = $"keyTimeoutSec must be between {RigLinkSettings.MinKeyTimeoutSec} and {RigLinkSettings.MaxKeyTimeoutSec}." });
             return Results.Ok(rig.Update(change));
         });
 

@@ -256,7 +256,7 @@ public sealed class CatSerialService : BackgroundService, ISerialPttPinSource
             CatProtocol.FormatFreq(RadioFrequencyResolver.CatVfoBHz(state))));
         Broadcast(CatProtocol.Response("MD", CatProtocol.ModeDigit(state.Mode)));
         BroadcastRateLimited("IF",
-            CatProtocol.Response("IF", CatProtocol.BuildIfBody(state.VfoHz, state.Mode, _tx.IsMoxOn,
+            CatProtocol.Response("IF", CatProtocol.BuildIfBody(state.VfoHz, state.Mode, _tx.IsMoxOnOrRigTransmitting,
                 RadioFrequencyResolver.IsExternalSplit(state))));
     }
 

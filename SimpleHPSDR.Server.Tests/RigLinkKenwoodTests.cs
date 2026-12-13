@@ -14,7 +14,7 @@ namespace SimpleHPSDR.Server.Tests;
 /// off. Throughout, the link must never send a command that keys the rig.
 /// </summary>
 [Collection(EngineStores.Collection)]
-public sealed class RigLinkKenwoodTests : IAsyncLifetime
+public sealed partial class RigLinkKenwoodTests : IAsyncLifetime
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "shpsdr-rig-" + Guid.NewGuid().ToString("N"));
     private RadioService _radio = null!;
@@ -44,6 +44,8 @@ public sealed class RigLinkKenwoodTests : IAsyncLifetime
         _rigSettings = new RigLinkSettingsStore(NullLogger<RigLinkSettingsStore>.Instance, Path.Combine(_dir, "rig.db"));
         _rig = new RigLinkService(
             NullLogger<RigLinkService>.Instance, NullLoggerFactory.Instance, _rigSettings, _radio, _dsp, _usbSettings);
+        _tx = new TxService(_radio, _dsp, hub, new RigKeyTestBandPlan(), NullLogger<TxService>.Instance);
+        _radio.RigKeyedChanged += (keyed, _, why) => { lock (_keyEvents) _keyEvents.Add((keyed, why)); };
         await _dsp.StartAsync(CancellationToken.None);
         await _rig.StartAsync(CancellationToken.None);
         // ExecuteAsync yields first: wait until both have subscribed to the radio's state.
@@ -57,8 +59,11 @@ public sealed class RigLinkKenwoodTests : IAsyncLifetime
         try { await _dsp.StopAsync(CancellationToken.None); } catch { }
         if (_fake is not null)
         {
-            // Whatever a test did, in every test: nothing that keys the rig went down the wire.
-            Assert.Empty(_fake.KeyingCommands);
+            // Whatever a test did, in every test: nothing that keys the rig went down the wire, unless the
+            // test switched keying on; then nothing but TX and TX1, and the rig is not left keyed.
+            if (!_keyingOn) Assert.Empty(_fake.KeyingCommands);
+            Assert.Empty(_fake.ForbiddenKeyingCommands);
+            Assert.False(_fake.KeyedByCommand, "the rig was left keyed");
             // Nor was anything set while it transmitted.
             Assert.Empty(_fake.SetsWhileTransmitting);
             _fake.Dispose();

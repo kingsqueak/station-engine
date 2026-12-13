@@ -1495,6 +1495,8 @@ public sealed partial class RadioService : IDisposable
         TransmitAvailable = !TransmitUnavailable,
         RigLink = _rigLinkState,
         RigTransmitting = _rigTransmitting,
+        RigKeyAvailable = _rigKeyAvailable,
+        RigKeyed = _rigKeyed,
     };
 
     public StateDto Snapshot()
@@ -7928,6 +7930,8 @@ public sealed partial class RadioService : IDisposable
                     TransmitAvailable = !TransmitUnavailable,
                     RigLink = _rigLinkState,
                     RigTransmitting = _rigTransmitting,
+                    RigKeyAvailable = _rigKeyAvailable,
+                    RigKeyed = _rigKeyed,
                     // Mirror of the shared voice low cut (SSB/AM memory) so
                     // the pipeline and clients see the AM high-pass value.
                     TxLowCutHz = _ssbTxFilter.LoAbs,

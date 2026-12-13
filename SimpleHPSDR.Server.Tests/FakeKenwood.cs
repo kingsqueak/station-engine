@@ -43,6 +43,12 @@ internal sealed class FakeKenwood : IDisposable
     public volatile bool NoAutoInformation;
     /// <summary>Answer "?;" to DA commands: a rig with no DATA modes.</summary>
     public volatile bool NoDataModes;
+    /// <summary>Answer "?;" to TX1: a rig whose TX command takes no parameter.</summary>
+    public volatile bool NoDataKey;
+    /// <summary>Answer "?;" to every TX command.</summary>
+    public volatile bool RefuseKey;
+    /// <summary>Take a TX command without a word and stay in receive (transmit inhibited at the rig).</summary>
+    public volatile bool DeafKey;
 
     public FakeKenwood()
     {
@@ -63,6 +69,10 @@ internal sealed class FakeKenwood : IDisposable
     public char Mode { get { lock (_sync) return _mode; } }
     public bool Data { get { lock (_sync) return _data; } }
     public int AutoInformation { get { lock (_sync) return _ai; } }
+    public bool Transmitting { get { lock (_sync) return _tx; } }
+    /// <summary>Transmitting because a TX command said so, and no RX has come since.</summary>
+    public bool KeyedByCommand { get { lock (_sync) return _tx && _txByCommand; } }
+    private bool _txByCommand;
 
     /// <summary>Put the rig somewhere before the link sees it (nothing is reported).</summary>
     public void Preset(long vfoA, char mode, bool data = false, long? vfoB = null, bool split = false)
@@ -105,6 +115,7 @@ internal sealed class FakeKenwood : IDisposable
         {
             if (on && !_tx) _keyedAt = Environment.TickCount64;
             _tx = on;
+            _txByCommand = false;
             if (Reporting && report) Emit(on ? "TX0;" : "RX;");
         }
     }
@@ -135,8 +146,11 @@ internal sealed class FakeKenwood : IDisposable
             || (c.Length == 3 && (c.StartsWith("MD") || c.StartsWith("DA"))))
         .ToArray();
 
-    /// <summary>Commands that would key the rig. The link must never send one.</summary>
+    /// <summary>Commands that would key the rig. The link sends one only when keying was switched on and asked for.</summary>
     public IReadOnlyList<string> KeyingCommands => Received.Where(c => c.StartsWith("TX")).ToArray();
+
+    /// <summary>Keying commands other than TX and TX1 (TX2 is the rig's tune carrier). The link must never send one.</summary>
+    public IReadOnlyList<string> ForbiddenKeyingCommands => KeyingCommands.Where(c => c is not ("TX" or "TX1")).ToArray();
 
     /// <summary>Sets that arrived while the rig was transmitting, more than <see cref="InFlightMs"/> into the
     /// over. The link must never send one. (A set already on its way as the operator keys cannot be
@@ -177,6 +191,7 @@ internal sealed class FakeKenwood : IDisposable
         if (_tx && Environment.TickCount64 - _keyedAt > InFlightMs && ((cmd.Length == 13 && (cmd.StartsWith("FA") || cmd.StartsWith("FB")))
             || (cmd.Length == 3 && (cmd.StartsWith("MD") || cmd.StartsWith("DA")))))
             _setsInTransmit.Add(cmd);
+        if (cmd == "RX" && _powered) { _tx = false; return; }      // heard even by a rig whose answers are lost
         if (Silent) return;
         if (cmd == "PS") { Emit(_powered ? "PS1;" : "PS0;"); return; }
         if (!_powered) return;          // switched off: only PS works
@@ -190,7 +205,6 @@ internal sealed class FakeKenwood : IDisposable
             case "FB": Emit($"FB{_vfoB:D11};"); return;
             case "MD": Emit($"MD{_mode};"); return;
             case "DA": Emit(HasData ? $"DA{(_data ? 1 : 0)};" : "?;"); return;
-            case "RX": _tx = false; return;
         }
         if (cmd.Length == 3 && cmd.StartsWith("AI") && cmd[2] is '0' or '2' or '4')
         {
@@ -215,7 +229,15 @@ internal sealed class FakeKenwood : IDisposable
             if (HasData) _data = cmd[2] == '1'; else Emit("?;");
             return;
         }
-        if (cmd.StartsWith("TX")) { _tx = true; return; }
+        if (cmd.StartsWith("TX"))
+        {
+            if (RefuseKey || (NoDataKey && cmd != "TX") || cmd is not ("TX" or "TX0" or "TX1" or "TX2")) { Emit("?;"); return; }
+            if (DeafKey) return;
+            if (!_tx) _keyedAt = Environment.TickCount64;
+            _tx = true;
+            _txByCommand = true;
+            return;                     // not reported: it came over this port
+        }
         Emit("?;");
     }
 

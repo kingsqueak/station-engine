@@ -35,6 +35,22 @@ public sealed record RigLinkSettings
     public int CwOffsetHz { get; init; }
     /// <summary>Silence the receiver while the rig transmits.</summary>
     public bool MuteOnTransmit { get; init; } = true;
+    /// <summary>MOX in the app, and a transmit request at the engine's CAT or TCI server, key the rig over
+    /// the link. Off unless the operator switches it on: until then the link sends no transmit command.</summary>
+    public bool KeyRig { get; init; }
+    /// <summary>The longest over keyed over the link, in seconds: the link unkeys the rig after it.</summary>
+    public int KeyTimeoutSec { get; init; } = DefaultKeyTimeoutSec;
+
+    public const int DefaultKeyTimeoutSec = 180;
+    public const int MinKeyTimeoutSec = 10;
+    public const int MaxKeyTimeoutSec = 600;
+
+    /// <summary>The time-out as the links use it.</summary>
+    internal int KeyTimeoutMs =>
+        KeyTimeoutMsForTest ?? Math.Clamp(KeyTimeoutSec, MinKeyTimeoutSec, MaxKeyTimeoutSec) * 1000;
+
+    /// <summary>Test seam: a time-out shorter than the shortest that can be set.</summary>
+    internal static int? KeyTimeoutMsForTest;
 
     public bool IsTci => Kind == TciRigLink.KindName;
 
@@ -61,6 +77,8 @@ public sealed record RigLinkSettings
         DriveRig = change.DriveRig ?? DriveRig,
         CwOffsetHz = change.CwOffsetHz ?? CwOffsetHz,
         MuteOnTransmit = change.MuteOnTransmit ?? MuteOnTransmit,
+        KeyRig = change.KeyRig ?? KeyRig,
+        KeyTimeoutSec = change.KeyTimeoutSec ?? KeyTimeoutSec,
     });
 
     /// <summary>What a hand-edited or older row is brought to before it is used.</summary>
@@ -88,6 +106,8 @@ public sealed record RigLinkSettings
         TciPort = s.TciPort is > 0 and <= 65535 ? s.TciPort : TciRigLink.DefaultPort,
         Baud = BaudRates.Contains(s.Baud) ? s.Baud : 115200,
         CwOffsetHz = Math.Clamp(s.CwOffsetHz, -MaxCwOffsetHz, MaxCwOffsetHz),
+        // A row from before keying existed has no time-out: the default, never "none".
+        KeyTimeoutSec = s.KeyTimeoutSec <= 0 ? DefaultKeyTimeoutSec : Math.Clamp(s.KeyTimeoutSec, MinKeyTimeoutSec, MaxKeyTimeoutSec),
     };
 }
 
@@ -105,6 +125,8 @@ public sealed record RigLinkSettingsChange
     public bool? DriveRig { get; init; }
     public int? CwOffsetHz { get; init; }
     public bool? MuteOnTransmit { get; init; }
+    public bool? KeyRig { get; init; }
+    public int? KeyTimeoutSec { get; init; }
 }
 
 /// <summary>The rig link's settings in the engine's preferences database (collection <c>rig_link</c>, one row).</summary>
@@ -144,6 +166,8 @@ public sealed class RigLinkSettingsStore : IDisposable
                 DriveRig = e.DriveRig,
                 CwOffsetHz = e.CwOffsetHz,
                 MuteOnTransmit = e.MuteOnTransmit,
+                KeyRig = e.KeyRig,
+                KeyTimeoutSec = e.KeyTimeoutSec,
             });
         }
     }
@@ -168,6 +192,8 @@ public sealed class RigLinkSettingsStore : IDisposable
             e.DriveRig = settings.DriveRig;
             e.CwOffsetHz = settings.CwOffsetHz;
             e.MuteOnTransmit = settings.MuteOnTransmit;
+            e.KeyRig = settings.KeyRig;
+            e.KeyTimeoutSec = settings.KeyTimeoutSec;
             e.UpdatedUtc = DateTime.UtcNow;
             if (fresh) _rows.Insert(e);
             else _rows.Update(e);
@@ -191,6 +217,8 @@ public sealed class RigLinkSettingsStore : IDisposable
         public bool DriveRig { get; set; } = true;
         public int CwOffsetHz { get; set; }
         public bool MuteOnTransmit { get; set; } = true;
+        public bool KeyRig { get; set; }
+        public int KeyTimeoutSec { get; set; } = RigLinkSettings.DefaultKeyTimeoutSec;
         public DateTime UpdatedUtc { get; set; }
     }
 }
