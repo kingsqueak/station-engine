@@ -300,9 +300,18 @@ public class SdrPlayRateTests
     [Fact]
     public void AStartAtARateThatCannotBeMadeSaysSoBeforeTouchingTheApi()
     {
-        using var src = new SdrPlaySource();
+        using var src = new SdrPlaySource { LowIf = false };
         var e = Assert.Throws<InvalidOperationException>(() => src.Start(1_000_000, 14.1e6));
         Assert.Contains("ADC rate", e.Message);
+        Assert.False(src.IsRunning);
+    }
+
+    [Fact]
+    public void AndAtLowIfToo()
+    {
+        using var src = new SdrPlaySource();
+        var e = Assert.Throws<InvalidOperationException>(() => src.Start(300_000, 14.1e6));
+        Assert.Contains("low IF", e.Message);
         Assert.False(src.IsRunning);
     }
 }

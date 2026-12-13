@@ -24,6 +24,12 @@ public sealed partial class RadioService
     // Volatile, not under _sync: the keying paths read it and must not wait on the settings lock.
     private volatile bool _iqActive;
 
+    // Set once by DspPipelineService: stops its USB source and calls MarkIqSourceDisconnected.
+    // Called with RadioLifecycleGate held, from the same disconnect paths a P1 radio uses.
+    private Func<CancellationToken, Task>? _iqSourceDisconnector;
+    internal void SetIqSourceDisconnector(Func<CancellationToken, Task>? disconnect) =>
+        _iqSourceDisconnector = disconnect;
+
     /// <summary>True while a USB receiver is the connected radio.</summary>
     public bool IsIqSourceActive => _iqActive;
 

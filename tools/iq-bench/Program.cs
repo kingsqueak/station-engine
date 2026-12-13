@@ -21,7 +21,9 @@
 //     gr=<dB>                   IF gain reduction held there, 20 to 59 (otherwise trimmed to -30 dBFS)
 //     vendoragc                 the service's own IF AGC instead of ours
 //     narrow                    the decimator's averaging, not its half-band filters
-//     lowif                     low IF (1.620 MHz IF, 6 MHz ADC, 2 MS/s from the service): rates 2000,1000,500,250,125
+//     zeroif                    zero IF (ADC 3.072 MHz, no resampling) instead of low IF, which is the default
+//                               (1.620 MHz IF, 6 MHz ADC, 2 MS/s from the service, resampled 96/125 to the engine's rates)
+//     lowif                     low IF's own rates, not resampled: 2000,1000,500,250
 //                               ("all" then means 2000,1000,500,250); against zero IF for the centre spike
 //     notch                     the MW/FM notch on
 //     stall                     after 20 s act as a jammed USB pipe: the watchdog should restart the radio
@@ -39,11 +41,11 @@ CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
 string? Opt(string name) => args.FirstOrDefault(a => a.StartsWith(name + "="))?[(name.Length + 1)..];
 bool Flag(string name) => args.Contains(name);
-string[] words = args.Where(a => !a.Contains('=') && a is not ("vendoragc" or "narrow" or "notch" or "stall" or "lowif")).ToArray();
+string[] words = args.Where(a => !a.Contains('=') && a is not ("vendoragc" or "narrow" or "notch" or "stall" or "lowif" or "zeroif")).ToArray();
 
 if (words.Length == 0 || words[0] is "-h" or "--help" or "help")
 {
-    Console.WriteLine("iq-bench list | run [rates kHz|all] [MHz] [seconds]  [radio=] [ant=A|B|C] [adc=MHz] [lna=] [gr=] [vendoragc] [narrow] [notch] [stall] [iq=file]");
+    Console.WriteLine("iq-bench list | run [rates kHz|all] [MHz] [seconds]  [radio=] [ant=A|B|C] [adc=MHz] [lna=] [gr=] [vendoragc] [narrow] [notch] [stall] [zeroif] [lowif] [iq=file]");
     return 0;
 }
 
@@ -102,7 +104,7 @@ if (Opt("gr") is { } gr)
 src.VendorIfAgc = Flag("vendoragc");
 src.WideBandDecimation = !Flag("narrow");
 src.FmNotch = Flag("notch");
-src.LowIf = Flag("lowif");
+src.LowIf = !Flag("zeroif");
 string? iqFile = Opt("iq");
 
 using var cancel = new CancellationTokenSource();
@@ -114,7 +116,7 @@ Console.CancelKeyPress += (_, e) =>
 src.Failed += why => Console.WriteLine($"FAILED: {why}");
 
 Console.WriteLine($"iq-bench: {rates.Length} rate(s) at {centerHz / 1e6:0.######} MHz, {seconds} s each; "
-    + (src.LowIf ? "low IF 1620 kHz (ADC 6 MHz, 2 MS/s), " : $"zero IF, ADC {src.AdcRateHz / 1e6:0.###} MHz, ") + "decimator " + $"{(src.WideBandDecimation ? "half-band" : "averaging")}, "
+    + (src.LowIf ? $"low IF 1620 kHz (ADC 6 MHz, 2 MS/s{(Flag("lowif") ? "" : ", resampled 96/125")}), " : $"zero IF, ADC {src.AdcRateHz / 1e6:0.###} MHz, ") + "decimator " + $"{(src.WideBandDecimation ? "half-band" : "averaging")}, "
     + $"IF gain {(src.VendorIfAgc ? "service AGC" : src.IfAuto ? "ours (trimmed)" : $"held at {src.IfGainReductionDb} dB")}, "
     + $"LNA {(src.AutoGain ? "automatic" : $"held at {src.GainStep}")}");
 

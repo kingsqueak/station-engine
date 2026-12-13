@@ -146,7 +146,7 @@ public static class StationEngineHostingExtensions
         services.AddSingleton<
             SimpleHPSDR.Protocol2.Discovery.IRadioDiscovery,
             SimpleHPSDR.Protocol2.Discovery.RadioDiscoveryService>();
-        services.AddSingleton<IRadioDiscoveryExtension, NullRadioDiscoveryExtension>();
+        services.AddSingleton<IRadioDiscoveryExtension, UsbRadioDiscoveryExtension>();
 
         services.AddSingleton<RadioSpeakerAudioSink>();
         services.AddSingleton<SaturnSpeakerAudioSink>();

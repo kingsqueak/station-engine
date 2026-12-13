@@ -2076,6 +2076,8 @@ public partial class DspPipelineService : BackgroundService,
         DisplaySettingsStore? displaySettingsStore = null)
     {
         _radio = radio;
+        // RadioService's own disconnect paths reach a USB receiver through this.
+        _radio.SetIqSourceDisconnector(DisconnectIqSourceCoreAsync);
         _txMonitorSettingsStore = txMonitorSettingsStore;
         _txMonitorVolumeDb = txMonitorSettingsStore?.VolumeDb
             ?? TxMonitorSettingsStore.DefaultVolumeDb;
@@ -3758,6 +3760,7 @@ public partial class DspPipelineService : BackgroundService,
             // disconnect didn't fire (e.g., abrupt host shutdown).
             DetachRxSinkP1();
             DetachRxSinkP2();
+            ShutdownIqSource();
             CloseCurrentEngine();
             widebandAnalyzerCts.Cancel();
             try { await widebandAnalyzerTask.ConfigureAwait(false); }
@@ -6149,6 +6152,8 @@ public partial class DspPipelineService : BackgroundService,
         // audio is at the wrong frequency in between, so that case goes to the
         // engine's block-aligned retune further down instead of being sent now.
         long loHw = _radio.ToHardwareFrequencyHz(s.RadioLoHz);
+        // A USB receiver's centre follows the same value (nothing happens with no such receiver).
+        PushIqSourceCentre(loHw);
         int ctunShiftForRetune = (int)(CwOffset.EffectiveLoHz(s.Mode, s.VfoHz) - s.RadioLoHz)
             + (s.RitEnabled ? (int)s.RitHz : 0);
         long nowForRetune = Stopwatch.GetTimestamp();
@@ -7870,6 +7875,8 @@ public partial class DspPipelineService : BackgroundService,
         }
         if (_radio.ActiveClient is not null)
             throw new InvalidOperationException("Already connected (P1). Disconnect first.");
+        if (_iqSource is not null || _radio.IsIqSourceActive)
+            throw new InvalidOperationException("Already connected (USB). Disconnect first.");
 
         boardKind = RadioService.ResolveProtocol2BoardKind(boardKind);
         var client = new SimpleHPSDR.Protocol2.Protocol2Client(
@@ -8333,6 +8340,11 @@ public partial class DspPipelineService : BackgroundService,
     // it must be in-place on the existing engine.
     private void OnRadioSampleRateChanged(int rateHz)
     {
+        if (_iqSource is not null)
+        {
+            _ = RerateIqSourceAsync(rateHz);
+            return;
+        }
         if (_p2Client is null) return;
         PostDspCommand(() => RerateRxChannelForP2(rateHz));
     }

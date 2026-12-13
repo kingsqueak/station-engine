@@ -1492,6 +1492,7 @@ public sealed partial class RadioService : IDisposable
         Receivers = ProjectReceivers(_state),
         MaxReceivers = EffectiveMaxReceivers,
         ConnectedProtocol = ConnectedProtocolLocked(),
+        TransmitAvailable = !TransmitUnavailable,
     };
 
     public StateDto Snapshot()
@@ -1780,7 +1781,7 @@ public sealed partial class RadioService : IDisposable
             if (_operatorConnectionGeneration != attempt.Generation
                 || attempt.OperatorActionToken.IsCancellationRequested)
                 throw new OperationCanceledException(attempt.OperatorActionToken);
-            if (_activeClient is not null || _p2Active)
+            if (_activeClient is not null || _p2Active || _iqActive)
                 throw new InvalidOperationException("Already connected. Disconnect first.");
 
             // Drop any RX-audio buffered from a previous session so a fresh
@@ -1987,6 +1988,22 @@ public sealed partial class RadioService : IDisposable
 
     public async Task<StateDto?> DisconnectIfEndpointAsync(string expectedEndpoint, CancellationToken ct = default)
     {
+        // A USB receiver's endpoint is "usb:" and its serial number, not an address.
+        if (_iqActive)
+        {
+            await RadioLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                lock (_sync)
+                {
+                    if (!_iqActive || !string.Equals(_state.Endpoint, expectedEndpoint, StringComparison.Ordinal))
+                        return null;
+                }
+                BeginOperatorConnectionAction();
+                return await DisconnectClientCoreAsync(expectedClient: null, ct).ConfigureAwait(false);
+            }
+            finally { RadioLifecycleGate.Release(); }
+        }
         if (!TryParseEndpoint(expectedEndpoint, out var expected))
             throw new ArgumentException("Invalid expected receiver endpoint.", nameof(expectedEndpoint));
         await RadioLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
@@ -2023,6 +2040,12 @@ public sealed partial class RadioService : IDisposable
         Protocol1Client? expectedClient,
         CancellationToken ct)
     {
+        // A USB receiver is the pipeline's to stop (it owns the source); the caller holds the lifecycle gate.
+        if (expectedClient is null && _iqActive && _iqSourceDisconnector is { } stopIqSource)
+        {
+            await stopIqSource(ct).ConfigureAwait(false);
+            return Snapshot();
+        }
         Protocol1Client? client;
         Action? disconnectedHandler;
         lock (_sync)
@@ -4592,6 +4615,9 @@ public sealed partial class RadioService : IDisposable
             protocol1 = _activeClient is not null;
             protocol2 = _p2Active;
         }
+        // A USB receiver has its own four rates and no board limit.
+        bool iqSource = _iqActive;
+        if (iqSource) rate = MapSampleRate(ResolveIqSourceSampleRateHz(rate.SampleRateHz()));
 
         if (protocol1 && rate > HpsdrSampleRate.Rate384k)
         {
@@ -4600,7 +4626,7 @@ public sealed partial class RadioService : IDisposable
             rate = HpsdrSampleRate.Rate384k;
         }
         var board = ConnectedBoardKind;
-        int maxHz = MaxAllowedSampleRateHz(board, protocol2 && !protocol1);
+        int maxHz = iqSource ? 1_536_000 : MaxAllowedSampleRateHz(board, protocol2 && !protocol1);
         if (rate.SampleRateHz() > maxHz)
         {
             _log.LogWarning(
@@ -4622,7 +4648,7 @@ public sealed partial class RadioService : IDisposable
         // bandwidth change was a no-op on P2 / G2 before this).
         ActiveClient?.SetSampleRate(rate);
         SampleRateChanged?.Invoke(hz);
-        if (board != HpsdrBoardKind.Unknown)
+        if (board != HpsdrBoardKind.Unknown && !iqSource)
             _radioStateStore?.SetBoardSampleRate(board, hz, EffectiveOrionMkIIVariant);
         return Snapshot();
     }
@@ -7894,6 +7920,7 @@ public sealed partial class RadioService : IDisposable
                     Receivers = ProjectReceivers(next),
                     MaxReceivers = EffectiveMaxReceivers,
                     ConnectedProtocol = ConnectedProtocolLocked(),
+                    TransmitAvailable = !TransmitUnavailable,
                     // Mirror of the shared voice low cut (SSB/AM memory) so
                     // the pipeline and clients see the AM high-pass value.
                     TxLowCutHz = _ssbTxFilter.LoAbs,
@@ -8095,7 +8122,7 @@ public sealed partial class RadioService : IDisposable
         // (row k is receiver k) up to the highest enabled extra; a disabled
         // slot below it is projected as a disabled row.
         int lastEnabled = 1;
-        for (int i = 2; _activeClient is null &&
+        for (int i = 2; _activeClient is null && !_iqActive &&
             i < Math.Min(_extraReceivers.Length, EffectiveMaxReceivers); i++)
             if (_extraReceivers[i] is { Enabled: true }) lastEnabled = i;
         for (int i = 2; i <= lastEnabled; i++)
@@ -8418,6 +8445,8 @@ public sealed partial class RadioService : IDisposable
                 // board rather than claiming the pending preference is live.
                 var protocol1 = _activeClientForTest ?? _activeClient;
                 if (protocol1 is not null) return protocol1.BoardKind;
+                // A USB receiver is no HPSDR board, whatever the operator's board override says.
+                if (_iqActive) return HpsdrBoardKind.Unknown;
 
                 // Check if operator has explicitly enabled board override.
                 // This allows forcing specific board behavior when auto-detection
@@ -8480,6 +8509,7 @@ public sealed partial class RadioService : IDisposable
         {
             var connected = ConnectedBoardKind;
             if (connected != HpsdrBoardKind.Unknown) return connected;
+            if (_iqActive) return HpsdrBoardKind.Unknown;
             return _preferredRadioStore?.Get() ?? HpsdrBoardKind.Unknown;
         }
     }
@@ -8513,6 +8543,9 @@ public sealed partial class RadioService : IDisposable
                     return SimpleHPSDR.Protocol2.Protocol2Client.RxDdcCapacityFor(ConnectedBoardKind, EffectiveOrionMkIIVariant)
                          - SimpleHPSDR.Protocol2.Protocol2Client.RxBaseDdc(ConnectedBoardKind);
                 if (_activeClient is not null)
+                    return Protocol1OrdinaryMaxReceivers;
+                // A USB receiver is fed as a P1 radio is: RX2 listens inside RX1's span.
+                if (_iqActive)
                     return Protocol1OrdinaryMaxReceivers;
                 return SimpleHPSDR.Contracts.WireContract.MaxReceivers;
             }

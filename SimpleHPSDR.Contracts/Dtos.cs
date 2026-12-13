@@ -1535,6 +1535,11 @@ public sealed record StateDto(
     // browser reload; null when disconnected.
     string? ConnectedProtocol = null,
 
+    // False when keying is refused whatever the operator does: the connected
+    // radio is a receiver (a USB receiver, ConnectedProtocol "USB"), or the
+    // engine runs under its receive-only policy. The app greys its TX controls.
+    bool TransmitAvailable = true,
+
     // ---- VFO lock (Thetis chkVFOLock) ----
     // Pure software guard: when true, operator dial tuning (panadapter click,
     // wheel, typed entry) is rejected so an accidental knob bump can't move the

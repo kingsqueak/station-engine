@@ -17,6 +17,14 @@ internal sealed record ReclaimRadioRequest(
     string? Protocol,
     int SampleRate = 192_000,
     byte? BoardId = null);
+internal sealed record UsbConnectRequest(
+    string? Serial,
+    int SampleRate = 192_000,
+    string? Family = null,
+    // Zero IF instead of low IF (SDRplay): see SdrPlaySource.LowIf.
+    bool ZeroIf = false,
+    // The antenna socket, as the receiver names it ("Antenna C") or its letter. Omitted: the receiver's first.
+    string? Antenna = null);
 internal sealed record P1ConnectionIdentity(P1Radio? Probe, HpsdrBoardKind BoardKind);
 internal enum P2TakeoverPreflight
 {
@@ -361,6 +369,72 @@ public static class RadioConnectionEndpoints
                 log,
                 ctx.RequestAborted).ConfigureAwait(false);
         });
+
+        // A USB receiver (SDRplay RSP): the third kind of radio. Receive only.
+        endpoints.MapPost("/api/connect/usb", async (
+            UsbConnectRequest req,
+            RadioService radio,
+            DspPipelineService dsp,
+            WdspWisdomInitializer wisdom,
+            HttpContext ctx) =>
+        {
+            log.LogInformation(
+                "api.connect.usb family={Family} serial={Serial} rate={Rate} zeroIf={ZeroIf} antenna={Antenna}",
+                req.Family, req.Serial, req.SampleRate, req.ZeroIf, req.Antenna);
+            if (wisdom.Phase is WisdomPhase.Idle or WisdomPhase.Building)
+                return Results.Json(
+                    new { error = "DSP is preparing FFTW plans — try again in a moment." },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            if (string.IsNullOrWhiteSpace(req.Serial))
+                return Results.BadRequest(new { error = "serial is required." });
+            if (!TryValidateSampleRate(req.SampleRate, out var rateErr))
+                return Results.BadRequest(new { error = rateErr });
+            string family = string.IsNullOrWhiteSpace(req.Family)
+                ? SimpleHPSDR.IqSources.SdrPlay.SdrPlaySource.FamilyName
+                : req.Family.Trim();
+            try
+            {
+                int rateHz = await dsp.ConnectIqSourceAsync(
+                    family, req.Serial.Trim(), req.SampleRate, ctx.RequestAborted, req.ZeroIf, req.Antenna).ConfigureAwait(false);
+                var source = dsp.ActiveIqSource;
+                return Results.Ok(new
+                {
+                    protocol = "USB",
+                    endpoint = radio.Snapshot().Endpoint,
+                    sampleRateKhz = rateHz / 1000,
+                    family = source?.Family ?? family,
+                    model = source?.Radio?.Model,
+                    serial = source?.Radio?.Serial ?? req.Serial,
+                    antenna = source?.Antenna,
+                    antennas = source?.Antennas,
+                });
+            }
+            catch (InvalidOperationException ex)
+            {
+                // Another radio connected, the receiver missing or busy, or its software not installed.
+                return Results.Conflict(new { error = ex.Message });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogError(ex, "api.connect.usb failed");
+                return Results.Problem(ex.Message, statusCode: 500);
+            }
+        });
+
+        endpoints.MapPost("/api/disconnect/usb", async (
+            DspPipelineService dsp,
+            IP2AutoConnectControl p2AutoConnect,
+            HttpContext ctx) =>
+        {
+            log.LogInformation("api.disconnect.usb");
+            p2AutoConnect.DisableForManualDisconnect();
+            await dsp.DisconnectIqSourceAsync(ctx.RequestAborted).ConfigureAwait(false);
+            return Results.Ok(new { status = "disconnected" });
+        });
+
+        // Whether USB receivers are looked for, and what stands in the way when none is listed.
+        endpoints.MapGet("/api/radios/usb", (IRadioDiscoveryExtension extension) =>
+            Results.Ok((extension as UsbRadioDiscoveryExtension)?.Status() ?? new UsbDiscoveryStatus(false, false, null, [])));
 
         endpoints.MapPost("/api/disconnect/p2", async (
             DspPipelineService dsp,

@@ -21,9 +21,12 @@ namespace SimpleHPSDR.IqSources.SdrPlay;
 /// in its single-tuner mode, on the tuner its chosen input belongs to (see <see cref="AntennasFor"/>).
 /// The API and its background service come from SDRplay's installer; the library is loaded when first used.
 ///
-/// Rates: the ADC runs at <see cref="AdcRateHz"/> (3.072 MHz unless set) and the API's decimator
-/// divides it by 2 to 16, which gives the engine's 1536k, 768k, 384k and 192k exactly. The IF is
-/// zero, with the API's DC and IQ correction on.
+/// Rates: the engine's 1536k, 768k, 384k and 192k. At low IF (<see cref="LowIf"/>, the default) the
+/// service gives 2 MS/s, the API's decimator divides that by 1 to 8 and a resampler here takes it
+/// down by 96/125; the tuner's DC offset never reaches the centre of the span. At zero IF the ADC
+/// runs at <see cref="AdcRateHz"/> (3.072 MHz unless set) and the decimator divides it by 2 to 16,
+/// which gives the same rates exactly, with a spike left at the centre. The API's DC and IQ
+/// correction are on either way.
 ///
 /// Gain: the LNA state is fixed at <see cref="GainStep"/>, or with <see cref="AutoGain"/> moved by
 /// <see cref="AutoGainStep"/>. The IF gain reduction is set from the level of the samples ten times
@@ -136,11 +139,38 @@ public sealed unsafe class SdrPlaySource : IIqSource
 
     /// <summary>
     /// Low IF instead of zero IF, read at the start: the tuner works at a 1.620 MHz IF from a 6 MHz ADC and the
-    /// service mixes it down to 2 MS/s, so the tuner's DC offset never reaches the centre of the span. Its rates
-    /// are 2 MS/s divided by 1 to 32 (2000k, 1000k, 500k, 250k, 125k), not the engine's ladder, and the IF filter
-    /// is at most 1.536 MHz. For measuring the centre spike against zero IF.
+    /// service mixes it down to 2 MS/s, so the tuner's DC offset never reaches the centre of the span (measured
+    /// 2026-12-13: nothing over the floor, against 3 to 20 dB at zero IF). Its own rates are 2 MS/s divided by
+    /// 1 to 32 (2000k, 1000k, 500k, 250k, 125k); for one of the engine's rates the next of those above it is
+    /// resampled by 96/125 (see <see cref="LowIfPlanFor"/>). The IF filter is at most 1.536 MHz.
+    /// Zero IF is for a set-up where low IF does worse.
     /// </summary>
-    public bool LowIf { get; set; }
+    public bool LowIf { get; set; } = true;
+
+    /// <summary>The resampler's ratio from low IF's rates to the engine's: 2000k x 96/125 = 1536k.</summary>
+    internal const int LowIfUp = 96, LowIfDown = 125;
+
+    /// <summary>The rate the radio itself delivers, before any resampling here (the same as
+    /// <see cref="SampleRateHz"/> unless <see cref="Resampling"/>).</summary>
+    public int DeviceRateHz { get; private set; }
+    /// <summary>The samples are resampled by 96/125 on their way out.</summary>
+    public bool Resampling => _resampler is not null;
+
+    private RationalResampler? _resampler;
+    private double[] _resampled = [];
+
+    /// <summary>
+    /// How low IF gives <paramref name="outHz"/>: the radio's own rate and the API's decimation for it, and
+    /// whether the result is then resampled by 96/125. One of low IF's own rates comes straight through;
+    /// one of the engine's comes from the rate 125/96 above it. Null when neither fits.
+    /// </summary>
+    internal static (int DeviceHz, int Decimation, bool Resample)? LowIfPlanFor(int outHz)
+    {
+        if (LowIfDecimationFor(outHz) is int direct) return (outHz, direct, false);
+        if (outHz <= 0 || (long)outHz * LowIfDown % LowIfUp != 0) return null;
+        int deviceHz = (int)((long)outHz * LowIfDown / LowIfUp);
+        return LowIfDecimationFor(deviceHz) is int d ? (deviceHz, d, true) : null;
+    }
 
     /// <summary>What the service delivers at low IF before any decimation, and the ADC rate and IF that give it.</summary>
     internal const int LowIfOutHz = 2_000_000, LowIfAdcHz = 6_000_000, LowIfKhz = 1620;
@@ -314,10 +344,12 @@ public sealed unsafe class SdrPlaySource : IIqSource
             if (!(centerHz > 0 && centerHz <= MaxRfHz))
                 throw new InvalidOperationException($"Could not start the radio: a centre frequency of {centerHz / 1e6:0.###} MHz is outside its range.");
             bool lowIf = LowIf;
-            if ((lowIf ? LowIfDecimationFor(sampleRateHz) : DecimationFor(AdcRateHz, sampleRateHz)) is not int decimation)
+            var lowIfPlan = lowIf ? LowIfPlanFor(sampleRateHz) : null;
+            if ((lowIf ? lowIfPlan?.Decimation : DecimationFor(AdcRateHz, sampleRateHz)) is not int decimation)
                 throw new InvalidOperationException(lowIf
-                    ? $"Could not start the radio: {sampleRateHz / 1e3:0.###} kHz is not 2 MHz divided by 1 to 32, which low IF needs."
+                    ? $"Could not start the radio: {sampleRateHz / 1e3:0.###} kHz is not a rate low IF gives."
                     : $"Could not start the radio: {sampleRateHz / 1e3:0.###} kHz does not come from an ADC rate of {AdcRateHz / 1e6:0.###} MHz.");
+            bool resample = lowIfPlan?.Resample == true;
             int adcHz = lowIf ? LowIfAdcHz : AdcRateHz;
             EnsureApi();
 
@@ -366,6 +398,8 @@ public sealed unsafe class SdrPlaySource : IIqSource
                     throw new InvalidOperationException("Could not read the radio's settings: the API gave none for this tuner.");
                 _params = p;
                 SampleRateHz = sampleRateHz;
+                DeviceRateHz = lowIfPlan?.DeviceHz ?? sampleRateHz;
+                _resampler = resample ? new RationalResampler(LowIfUp, LowIfDown) : null;
                 Decimation = decimation;
                 IfBandwidthKhz = lowIf ? Math.Min(BandwidthFor(sampleRateHz), 1536) : BandwidthFor(sampleRateHz);
                 IfKhz = lowIf ? LowIfKhz : 0;
@@ -421,7 +455,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
             Volatile.Write(ref _lastStream, Stopwatch.GetTimestamp());
             _started = Stopwatch.GetTimestamp();
             Log($"started at {sampleRateHz / 1e3:0.###} kHz ({(lowIf ? $"low IF {IfKhz} kHz, ADC {adcHz / 1e6:0.###} MHz, 2 MS/s" : $"zero IF, ADC {adcHz / 1e6:0.###} MHz")} "
-                + $"/ {decimation}, IF filter {IfBandwidthKhz} kHz), "
+                + $"/ {decimation}{(resample ? $", resampled {LowIfUp}/{LowIfDown}" : "")}, IF filter {IfBandwidthKhz} kHz), "
                 + $"{centerHz / 1e6:0.######} MHz, {_antenna}"
                 + (IsDuo ? $" (tuner {(_tuner == Native.TunerB ? 2 : 1)}, single-tuner mode)" : ""));
             _housekeeping = new Timer(_ => Housekeeping(), null, 100, 100);
@@ -1050,10 +1084,19 @@ public sealed unsafe class SdrPlaySource : IIqSource
             _powerSum += sum;
             _powerCount += m;
         }
-        Interlocked.Add(ref _delivered, n);
         // In one step: another thread may set it between a read and a clear, and it would be lost.
         bool retuned = Interlocked.Exchange(ref _announceRetune, false);
         var info = new IqBlockInfo(SampleRateHz, retuned, dropped);
+        if (_resampler is { } resampler)
+        {
+            int most = 2 * resampler.MaxOutput(n);
+            if (_resampled.Length < most) _resampled = new double[most];
+            int made = resampler.Process(_iq.AsSpan(0, 2 * n), _resampled);
+            Interlocked.Add(ref _delivered, made);
+            if (made > 0) Samples?.Invoke(_resampled.AsSpan(0, 2 * made), in info);
+            return;
+        }
+        Interlocked.Add(ref _delivered, n);
         Samples?.Invoke(_iq.AsSpan(0, 2 * n), in info);
     }
 

@@ -10,6 +10,7 @@ namespace SimpleHPSDR.Server.Tests;
 /// changes for a Protocol 1 or Protocol 2 radio. The process policy (the private
 /// receive-only engine) keeps its own refusal and wording.
 /// </summary>
+[Collection(EngineStores.Collection)]
 public sealed class TransmitUnavailableTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "shpsdr-txu-" + Guid.NewGuid().ToString("N"));
