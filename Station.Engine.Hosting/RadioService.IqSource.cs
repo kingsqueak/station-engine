@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-FileCopyrightText: 2026 KC2RGW Chris
+
+using SimpleHPSDR.Contracts;
+
+namespace SimpleHPSDR.Server;
+
+// A USB receiver (SDRplay RSP, later RTL-SDR) as the connected radio: the third
+// kind beside Protocol 1 and Protocol 2. DspPipelineService owns the source, as
+// it owns the Protocol 2 client, and marks the connection here so the shared
+// state (Status, Endpoint, SampleRate) is right for the app.
+//
+// Such a radio has no transmitter. TransmitUnavailable is what the keying paths
+// ask; ReceiveOnly stays the process policy (the locked-down private engine),
+// which also restricts the HTTP surface and the radio's address.
+public sealed partial class RadioService
+{
+    /// <summary>What a keying request is told on a radio with no transmitter.</summary>
+    public const string NoTransmitterDenied = "This radio is a receiver: it has no transmitter.";
+
+    /// <summary>The start of <see cref="StateDto.Endpoint"/> for a USB receiver: "usb:" and its serial number.</summary>
+    public const string IqSourceEndpointPrefix = "usb:";
+
+    // Volatile, not under _sync: the keying paths read it and must not wait on the settings lock.
+    private volatile bool _iqActive;
+
+    /// <summary>True while a USB receiver is the connected radio.</summary>
+    public bool IsIqSourceActive => _iqActive;
+
+    /// <summary>
+    /// Keying is refused: by the process policy (<see cref="ReceiveOnly"/>), or because the
+    /// connected radio is a receiver. MOX, TUN and every transmit request ask this.
+    /// </summary>
+    public bool TransmitUnavailable => ReceiveOnly || _iqActive;
+
+    /// <summary>What to tell the requester when <see cref="TransmitUnavailable"/> refuses.</summary>
+    public string TransmitUnavailableReason =>
+        ReceiveOnly ? StationReceiveOnlyPolicy.TransmitDenied : NoTransmitterDenied;
+
+    /// <summary>The sample rates a USB receiver runs at: the top four of the engine's ladder.</summary>
+    internal static bool IsIqSourceSampleRate(int hz) =>
+        hz is 192_000 or 384_000 or 768_000 or 1_536_000;
+
+    /// <summary>The rate a USB receiver uses for a request: one of its own, the nearest at or above, 1536k at most.</summary>
+    internal static int ResolveIqSourceSampleRateHz(int requestedHz) => requestedHz switch
+    {
+        <= 192_000 => 192_000,
+        <= 384_000 => 384_000,
+        <= 768_000 => 768_000,
+        _ => 1_536_000,
+    };
+
+    /// <summary>
+    /// A USB receiver is streaming into the pipeline. The counterpart of
+    /// <see cref="MarkProtocol2Connected"/>: no client is kept here, the pipeline has the source.
+    /// </summary>
+    public void MarkIqSourceConnected(string endpoint, int sampleRateHz, string? description = null)
+    {
+        // As for P2: taking the connection supersedes a pending P1 start-failure retry.
+        NotifyOperatorConnectionAction();
+        lock (_sync)
+        {
+            _iqActive = true;
+            _connectedFirmware = description;
+            // The HPSDR attenuator protection has nothing to act on here: left at rest.
+            ResetPhysicalProtectionNoLock();
+            _attOffsetDb = 0;
+            _predictiveMagnitudeControlActive = false;
+            _adcOverloadLevel = 0;
+            ResetAdcProtectionWindowNoLock();
+            _lastTickMs = long.MinValue;
+            _lastAttAttackMs = long.MinValue;
+            _adcProtectionResumeAfterMs = long.MinValue;
+            _lastOverloadMs = long.MinValue;
+            _lastAppliedEffectiveDb = -1;
+            _lastAdcOverloadBits = 0;
+            _lastAdc0MaxMagnitude = null;
+            _lastAdc1MaxMagnitude = null;
+            _adc0MaxMagnitudeAtOverload = 0;
+            _adc1MaxMagnitudeAtOverload = 0;
+            _lastAdcTelemetryUtc = null;
+        }
+        Mutate(s => s with
+        {
+            Status = ConnectionStatus.Connected,
+            Endpoint = endpoint,
+            SampleRate = sampleRateHz,
+            PsEnabled = false,
+            ZoomLevel = Math.Min(s.ZoomLevel, LegacyMaxDisplayZoomLevel),
+            AttOffsetDb = 0,
+            AdcOverloadWarning = false,
+        });
+    }
+
+    public void MarkIqSourceDisconnected()
+    {
+        lock (_sync)
+        {
+            if (!_iqActive) return;
+            _iqActive = false;
+            _connectedFirmware = null;
+            ResetPhysicalProtectionNoLock();
+            _attOffsetDb = 0;
+            _predictiveMagnitudeControlActive = false;
+            _adcOverloadLevel = 0;
+            ResetAdcProtectionWindowNoLock();
+            _lastTickMs = long.MinValue;
+            _lastAttAttackMs = long.MinValue;
+            _adcProtectionResumeAfterMs = long.MinValue;
+            _lastOverloadMs = long.MinValue;
+            _lastAppliedEffectiveDb = -1;
+        }
+        Mutate(s => s with
+        {
+            Status = ConnectionStatus.Disconnected,
+            Endpoint = null,
+            PsEnabled = false,
+            AttOffsetDb = 0,
+            AdcOverloadWarning = false,
+        });
+        _currentPsBoardKey = string.Empty;
+        _currentPsTxAttnDb = -1;
+    }
+}

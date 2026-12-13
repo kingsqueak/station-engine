@@ -387,7 +387,7 @@ public sealed class HpsdrSessionFacade : IRadioSession
             CanSetMode: knownSession,
             CanSetFilter: knownSession,
             CanSetAgc: knownSession,
-            CanTransmit: knownSession && !_radio.ReceiveOnly,
+            CanTransmit: knownSession && !_radio.TransmitUnavailable,
             OwnsRxAudio: true,
             ProvidesSpectrum: knownSession,
             ProvidesMetering: knownSession,

@@ -514,9 +514,9 @@ public sealed class TxService
         out string? error,
         bool paCalibrationLeaseOwner = false)
     {
-        if (_radio.ReceiveOnly)
+        if (_radio.TransmitUnavailable)
         {
-            error = StationReceiveOnlyPolicy.TransmitDenied;
+            error = _radio.TransmitUnavailableReason;
             return false;
         }
         TransmitIntent? active;

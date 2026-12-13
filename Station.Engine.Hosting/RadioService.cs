@@ -1442,7 +1442,7 @@ public sealed partial class RadioService : IDisposable
     /// </summary>
     public bool IsConnected
     {
-        get { lock (_sync) return _activeClientForTest is not null || _activeClient is not null || _p2Active; }
+        get { lock (_sync) return _activeClientForTest is not null || _activeClient is not null || _p2Active || _iqActive; }
     }
 
     /// <summary>True while a Protocol-1 client owns the connection — i.e. the
@@ -5202,7 +5202,7 @@ public sealed partial class RadioService : IDisposable
 
     private void SetMoxCore(bool on, long nowMs)
     {
-        if (on && ReceiveOnly) throw new InvalidOperationException(StationReceiveOnlyPolicy.TransmitDenied);
+        if (on && TransmitUnavailable) throw new InvalidOperationException(TransmitUnavailableReason);
         // Per-digital-mode Drive lands before the first keyed block.
         if (on) SettleDigitalModeDriveBeforeKey();
         // The hardware NCO can sit off the dial for RX (CTUN freeze, or an
@@ -5748,7 +5748,7 @@ public sealed partial class RadioService : IDisposable
     // just-applied keying state (Thetis PreviousPWR swap, `console.cs:30094`).
     internal void NotifyTunActive(bool on)
     {
-        if (on && ReceiveOnly) throw new InvalidOperationException(StationReceiveOnlyPolicy.TransmitDenied);
+        if (on && TransmitUnavailable) throw new InvalidOperationException(TransmitUnavailableReason);
         bool tuneFell;
         lock (_sync)
         {
@@ -8488,6 +8488,7 @@ public sealed partial class RadioService : IDisposable
     {
         if (_p2Active) return "P2";
         if (_activeClient is not null) return "P1";
+        if (_iqActive) return "USB";
         return null;
     }
 
