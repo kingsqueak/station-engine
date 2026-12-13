@@ -14,8 +14,10 @@ public static class RigLinkEndpoints
         // Change the settings: only the values given. The link restarts with them.
         endpoints.MapPost("/api/rig", (RigLinkSettingsChange change, RigLinkService rig) =>
         {
-            if (change.Kind is { } kind && !string.Equals(kind, KenwoodRigLink.KindName, StringComparison.OrdinalIgnoreCase))
-                return Results.BadRequest(new { error = $"kind must be \"{KenwoodRigLink.KindName}\"." });
+            if (change.Kind is { } kind && !RigLinkSettings.Kinds.Contains(kind.Trim(), StringComparer.OrdinalIgnoreCase))
+                return Results.BadRequest(new { error = $"kind must be one of {string.Join(", ", RigLinkSettings.Kinds.Select(k => $"\"{k}\""))}." });
+            if (change.TciPort is { } tciPort && tciPort is < 1 or > 65535)
+                return Results.BadRequest(new { error = "tciPort must be between 1 and 65535." });
             if (change.Baud is { } baud && !RigLinkSettings.BaudRates.Contains(baud))
                 return Results.BadRequest(new { error = $"baud must be one of {string.Join(", ", RigLinkSettings.BaudRates)}." });
             if (change.CwOffsetHz is { } offset && Math.Abs(offset) > RigLinkSettings.MaxCwOffsetHz)

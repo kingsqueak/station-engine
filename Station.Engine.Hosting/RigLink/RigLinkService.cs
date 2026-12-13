@@ -236,7 +236,9 @@ public sealed class RigLinkService : BackgroundService
         }
 
         var link = _linkFactoryForTest?.Invoke(settings)
-            ?? new KenwoodRigLink(settings, _loggers.CreateLogger<KenwoodRigLink>());
+            ?? (settings.IsTci
+                ? new TciRigLink(settings, _loggers.CreateLogger<TciRigLink>())
+                : new KenwoodRigLink(settings, _loggers.CreateLogger<KenwoodRigLink>()));
         _follower = new RigFollower(link, new EngineTarget(_radio, _log), _log)
         {
             FollowRig = settings.FollowRig,
@@ -247,7 +249,7 @@ public sealed class RigLinkService : BackgroundService
         _link = link;
         link.Changed += Wake;
         link.Start();
-        _log.LogInformation("rig.link started kind={Kind} port={Port}", link.Kind, settings.Port);
+        _log.LogInformation("rig.link started kind={Kind} at={Endpoint}", link.Kind, settings.Endpoint);
     }
 
     private async Task StopLinkAsync()

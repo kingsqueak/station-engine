@@ -13,10 +13,14 @@ public sealed record RigLinkSettings
 
     /// <summary>The link runs while a USB receiver is the connected radio.</summary>
     public bool Enabled { get; init; }
-    /// <summary>The kind of link. Only "kenwood" (serial CAT) so far.</summary>
+    /// <summary>The kind of link: "kenwood" (serial CAT) or "tci" (a client of 590Ctrl's or another TCI server).</summary>
     public string Kind { get; init; } = KenwoodRigLink.KindName;
-    /// <summary>The serial port.</summary>
+    /// <summary>The serial port (kind "kenwood").</summary>
     public string Port { get; init; } = "";
+    /// <summary>The TCI server's host name or address (kind "tci").</summary>
+    public string Host { get; init; } = "";
+    /// <summary>The TCI server's port (kind "tci"). 40001 is 590Ctrl's and ExpertSDR's.</summary>
+    public int TciPort { get; init; } = TciRigLink.DefaultPort;
     /// <summary>The port's speed. A TS-590's USB port is 115200 as delivered (menu 68 on the SG, 62 on the S).</summary>
     public int Baud { get; init; } = 115200;
     /// <summary>Assert RTS. A TS-590 answers only while it is asserted. (DTR is always held low and is not
@@ -32,8 +36,16 @@ public sealed record RigLinkSettings
     /// <summary>Silence the receiver while the rig transmits.</summary>
     public bool MuteOnTransmit { get; init; } = true;
 
-    /// <summary>A link is set up: enabled, with a port. Bias T stays off while this is true.</summary>
-    public bool IsSetUp => Enabled && Port.Length > 0;
+    public bool IsTci => Kind == TciRigLink.KindName;
+
+    /// <summary>A link is set up: enabled, with a port or a TCI server. Bias T stays off while this is true.</summary>
+    public bool IsSetUp => Enabled && (IsTci ? Host.Length > 0 : Port.Length > 0);
+
+    /// <summary>Where the link goes, for the log: the serial port or the TCI server.</summary>
+    public string Endpoint => IsTci ? $"{Host}:{TciPort}" : Port;
+
+    /// <summary>The kinds of link there are.</summary>
+    public static readonly string[] Kinds = [KenwoodRigLink.KindName, TciRigLink.KindName];
 
     /// <summary>These settings with the values <paramref name="change"/> gives put over them.</summary>
     public RigLinkSettings With(RigLinkSettingsChange change) => Sanitize(this with
@@ -41,6 +53,8 @@ public sealed record RigLinkSettings
         Enabled = change.Enabled ?? Enabled,
         Kind = change.Kind ?? Kind,
         Port = change.Port ?? Port,
+        Host = change.Host ?? Host,
+        TciPort = change.TciPort ?? TciPort,
         Baud = change.Baud ?? Baud,
         Rts = change.Rts ?? Rts,
         FollowRig = change.FollowRig ?? FollowRig,
@@ -50,10 +64,28 @@ public sealed record RigLinkSettings
     });
 
     /// <summary>What a hand-edited or older row is brought to before it is used.</summary>
-    public static RigLinkSettings Sanitize(RigLinkSettings s) => s with
+    public static RigLinkSettings Sanitize(RigLinkSettings s)
     {
-        Kind = KenwoodRigLink.KindName,
+        // "ws://host:40002/" or "host:40002" typed into the host field: the port goes where it belongs.
+        string host = (s.Host ?? "").Trim();
+        int tciPort = s.TciPort;
+        if (host.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)) host = host[5..];
+        host = host.TrimEnd('/');
+        int colon = host.LastIndexOf(':');
+        if (colon > 0 && host.IndexOf(':') == colon && int.TryParse(host[(colon + 1)..], out int typed))
+        {
+            tciPort = typed;
+            host = host[..colon];
+        }
+        return SanitizeRest(s with { Host = host, TciPort = tciPort });
+    }
+
+    private static RigLinkSettings SanitizeRest(RigLinkSettings s) => s with
+    {
+        Kind = Kinds.FirstOrDefault(k => string.Equals(k, s.Kind?.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? KenwoodRigLink.KindName,
         Port = (s.Port ?? "").Trim(),
+        TciPort = s.TciPort is > 0 and <= 65535 ? s.TciPort : TciRigLink.DefaultPort,
         Baud = BaudRates.Contains(s.Baud) ? s.Baud : 115200,
         CwOffsetHz = Math.Clamp(s.CwOffsetHz, -MaxCwOffsetHz, MaxCwOffsetHz),
     };
@@ -65,6 +97,8 @@ public sealed record RigLinkSettingsChange
     public bool? Enabled { get; init; }
     public string? Kind { get; init; }
     public string? Port { get; init; }
+    public string? Host { get; init; }
+    public int? TciPort { get; init; }
     public int? Baud { get; init; }
     public bool? Rts { get; init; }
     public bool? FollowRig { get; init; }
@@ -102,6 +136,8 @@ public sealed class RigLinkSettingsStore : IDisposable
                 Enabled = e.Enabled,
                 Kind = e.Kind ?? KenwoodRigLink.KindName,
                 Port = e.Port ?? "",
+                Host = e.Host ?? "",
+                TciPort = e.TciPort,
                 Baud = e.Baud,
                 Rts = e.Rts,
                 FollowRig = e.FollowRig,
@@ -124,6 +160,8 @@ public sealed class RigLinkSettingsStore : IDisposable
             e.Enabled = settings.Enabled;
             e.Kind = settings.Kind;
             e.Port = settings.Port;
+            e.Host = settings.Host;
+            e.TciPort = settings.TciPort;
             e.Baud = settings.Baud;
             e.Rts = settings.Rts;
             e.FollowRig = settings.FollowRig;
@@ -145,6 +183,8 @@ public sealed class RigLinkSettingsStore : IDisposable
         public bool Enabled { get; set; }
         public string? Kind { get; set; }
         public string? Port { get; set; }
+        public string? Host { get; set; }
+        public int TciPort { get; set; } = TciRigLink.DefaultPort;
         public int Baud { get; set; } = 115200;
         public bool Rts { get; set; } = true;
         public bool FollowRig { get; set; } = true;
