@@ -80,7 +80,8 @@ public sealed class UsbRadioDiscoveryExtension : IRadioDiscoveryExtension
             var connected = _dsp.ActiveIqSource?.Radio;
             if (connected is not null) found.Add(Map(connected, busy: true, connectedHere: true));
             if (_testSource && connected?.Family != ToneIqSource.FamilyName)
-                found.Add(Map(new IqRadioInfo(ToneIqSource.FamilyName, "Tone source", ToneIqSource.DefaultSerial), false, false));
+                found.Add(Map(new IqRadioInfo(ToneIqSource.FamilyName, "Tone source", ToneIqSource.DefaultSerial)
+                    { Antennas = ToneIqSource.AntennaNames }, false, false));
 
             bool installed;
             try { installed = _sdrPlayInstalled(); } catch { installed = false; }
@@ -152,6 +153,8 @@ public sealed class UsbRadioDiscoveryExtension : IRadioDiscoveryExtension
             ["receiveOnly"] = "true",
         };
         if (connectedHere) details["connectedHere"] = "true";
+        // The inputs a connect request may name, separated by "|" (names have spaces and Ω).
+        if (r.Antennas.Count > 0) details["antennas"] = string.Join('|', r.Antennas);
         return new RadioInfo(
             MacAddress: string.Empty,
             IpAddress: RadioService.IqSourceEndpointPrefix + r.Serial,

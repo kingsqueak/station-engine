@@ -34,7 +34,8 @@ public sealed class ToneIqSource : IIqSource
 
     public string Family => FamilyName;
     public string Description => $"Tone source {Serial ?? DefaultSerial}";
-    public IReadOnlyList<IqRadioInfo> Radios() => [new IqRadioInfo(FamilyName, "Tone source", Serial ?? DefaultSerial)];
+    public IReadOnlyList<IqRadioInfo> Radios() =>
+        [new IqRadioInfo(FamilyName, "Tone source", Serial ?? DefaultSerial) { Antennas = Antennas }];
     public IqRadioInfo? Radio { get; private set; }
     public string? Serial { get; set; }
     public bool OnlyThisRadio { get; set; }
@@ -91,7 +92,8 @@ public sealed class ToneIqSource : IIqSource
         }
     }
 
-    public IReadOnlyList<string> Antennas { get; } = ["Antenna A", "Antenna B"];
+    public static IReadOnlyList<string> AntennaNames { get; } = ["Antenna A", "Antenna B"];
+    public IReadOnlyList<string> Antennas => AntennaNames;
     public string Antenna { get; set; } = "Antenna A";
     public bool HasBiasT => false;
     public bool BiasT { get => false; set { } }

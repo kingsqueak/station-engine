@@ -65,7 +65,10 @@ public sealed unsafe class SdrPlaySource : IIqSource
             if (Native.GetDevices(devices, &count, 16) != Err.Success) return found;
             for (int k = 0; k < count; k++)
                 if (devices[k].Valid != 0)
-                    found.Add(new IqRadioInfo(FamilyName, ModelName(devices[k].HwVer), SerialOf(&devices[k])));
+                    found.Add(new IqRadioInfo(FamilyName, ModelName(devices[k].HwVer), SerialOf(&devices[k]))
+                    {
+                        Antennas = AntennasFor(devices[k].HwVer) is { Count: > 1 } a ? a : [],
+                    });
         }
         finally { Native.UnlockDeviceApi(); }
         return found;

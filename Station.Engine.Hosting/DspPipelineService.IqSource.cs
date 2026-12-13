@@ -172,6 +172,7 @@ public partial class DspPipelineService
     {
         var pace = new PacedIqBuffer(rateHz, block => OnIqSourceBlock(block, rateHz));
         _iqPace = pace;
+        double[] swapped = [];
         _iqSamplesHandler = (ReadOnlySpan<double> iq, in IqBlockInfo info) =>
         {
             if (info.Dropped > 0)
@@ -179,7 +180,18 @@ public partial class DspPipelineService
                 Interlocked.Add(ref _iqDroppedSamples, info.Dropped);
                 Interlocked.Increment(ref _iqDropEvents);
             }
-            pace.Write(iq);
+            // The HPSDR radios' frames carry the spectrum the other way round from the usual I/Q
+            // convention, and the channels, the display and the IQ tap are set up for that. A USB
+            // receiver gives the usual order, which they would show mirrored about the centre (found
+            // 2026-12-13: WWV on 10 MHz at twice the centre less 10 MHz). Swap I and Q to match.
+            // On the radio's thread, which is the only one that calls this, so one buffer will do.
+            if (swapped.Length < iq.Length) swapped = new double[iq.Length];
+            for (int k = 0; k + 1 < iq.Length; k += 2)
+            {
+                swapped[k] = iq[k + 1];
+                swapped[k + 1] = iq[k];
+            }
+            pace.Write(swapped.AsSpan(0, iq.Length & ~1));
         };
         source.Samples += _iqSamplesHandler;
         // As AttachRxSinkP1: a fresh tick clock, then the sink is the DSP thread.

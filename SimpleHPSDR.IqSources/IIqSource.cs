@@ -12,6 +12,8 @@ namespace SimpleHPSDR.IqSources;
 public sealed record IqRadioInfo(string Family, string Model, string Serial)
 {
     public string Label => $"{Model}  {Serial}";
+    /// <summary>Its antenna inputs, as a connect request may name them; empty when it has one or isn't known.</summary>
+    public IReadOnlyList<string> Antennas { get; init; } = [];
 }
 
 /// <summary>What came with one block of samples.</summary>

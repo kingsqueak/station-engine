@@ -91,6 +91,33 @@ public sealed class UsbReceiverAttachTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ItsSamplesReachThePipelineInTheHpsdrRadiosOrder()
+    {
+        // The tone source gives I and Q the usual way, so its 7.1 MHz carrier turns one way round
+        // when it is above the centre. The HPSDR radios' frames turn the other way for a signal above
+        // the centre, and the channels expect that: the pipeline must see it as from an HPSDR radio,
+        // or the display and audio come out mirrored about the centre.
+        _radio.SetVfo(7_080_000);
+        double turn = 0;
+        long blocks = 0;
+        _dsp.RxIqAvailable += (rx, rate, iq) =>
+        {
+            var x = iq.Span;
+            double sum = 0;
+            for (int k = 0; k + 3 < x.Length; k += 2) sum += x[k] * x[k + 3] - x[k + 1] * x[k + 2];
+            lock (_made) turn += sum;
+            Interlocked.Increment(ref blocks);
+        };
+        await Connect(192_000);
+        double offset = 7_100_000 - _radio.Snapshot().RadioLoHz;
+        Assert.True(Math.Abs(offset) is > 1_000 and < 90_000, $"the carrier is {offset} Hz from the centre");
+        Assert.True(await Eventually(() => Interlocked.Read(ref blocks) > 50), "no samples reached the pipeline");
+        double seen;
+        lock (_made) seen = turn;
+        Assert.True(Math.Sign(seen) == -Math.Sign(offset), $"carrier {offset} Hz from the centre turns {seen}");
+    }
+
+    [Fact]
     public async Task TheReceiverStartsOnTheRadiosCentreAndFollowsIt()
     {
         _radio.SetVfo(7_100_000);
@@ -326,6 +353,19 @@ public sealed class UsbRadioDiscoveryTests : IDisposable
         Assert.Equal("2001068442", radio.Details["serial"]);
         Assert.Empty(result.Protocol2Details);
         Assert.Null(x.Status().Error);
+    }
+
+    [Fact]
+    public async Task AntennaInputsAreListedForThePicker()
+    {
+        var x = New(() =>
+        [
+            new IqRadioInfo("SDRplay", "RSPdx", "2001068442") { Antennas = ["Antenna A", "Antenna B", "Antenna C"] },
+            new IqRadioInfo("SDRplay", "RSP1", "0000000001"),
+        ]);
+        var radios = (await Run(x)).AdditionalRadios;
+        Assert.Equal("Antenna A|Antenna B|Antenna C", radios.Single(r => r.IpAddress == "usb:2001068442").Details!["antennas"]);
+        Assert.False(radios.Single(r => r.IpAddress == "usb:0000000001").Details!.ContainsKey("antennas"));
     }
 
     [Fact]
