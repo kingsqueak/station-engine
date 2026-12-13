@@ -374,10 +374,13 @@ public sealed class RigLinkService : BackgroundService, IRigKeyer
             catch (InvalidOperationException) { /* the receiver went away meanwhile */ }
         }
 
-        var link = _linkFactoryForTest?.Invoke(settings)
-            ?? (settings.IsTci
-                ? new TciRigLink(settings, _loggers.CreateLogger<TciRigLink>())
-                : new KenwoodRigLink(settings, _loggers.CreateLogger<KenwoodRigLink>()));
+        var link = _linkFactoryForTest?.Invoke(settings) ?? settings.Kind switch
+        {
+            TciRigLink.KindName => new TciRigLink(settings, _loggers.CreateLogger<TciRigLink>()),
+            HamlibRigLink.KindName or HamlibRigLink.NetKindName => new HamlibRigLink(settings, _loggers.CreateLogger<HamlibRigLink>()),
+            FlrigRigLink.KindName => new FlrigRigLink(settings, _loggers.CreateLogger<FlrigRigLink>()),
+            _ => (IRigControl)new KenwoodRigLink(settings, _loggers.CreateLogger<KenwoodRigLink>()),
+        };
         _follower = new RigFollower(link, new EngineTarget(_radio, _log), _log)
         {
             FollowRig = settings.FollowRig,

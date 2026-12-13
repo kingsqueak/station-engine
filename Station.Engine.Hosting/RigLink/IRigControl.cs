@@ -8,9 +8,8 @@ namespace SimpleHPSDR.Server;
 // The rig link: an analog transceiver controlled beside a USB receiver. The receiver is the
 // source of IQ, the rig is the transmitter, and the two are kept on one frequency and mode.
 //
-// IRigControl is one kind of link to a rig (Kenwood serial CAT, a TCI client; rigctld and
-// flrig come later). It only talks to the rig: it reports what the rig says and passes on what
-// it is asked to set. Deciding who follows whom is RigFollower's job, the same for every kind.
+// IRigControl is one kind of link to a rig (Kenwood serial CAT, a TCI client, rigctld, flrig).
+// It only talks to the rig: it reports what the rig says and passes on what it is asked to set. Deciding who follows whom is RigFollower's job, the same for every kind.
 //
 // A link can also key the rig (RequestTransmit), when the operator has allowed it. Whoever
 // asked, the link itself ends the over: at the time-out, when the rig stops answering, and
@@ -72,7 +71,7 @@ public sealed record RigSnapshot
 
 public interface IRigControl : IAsyncDisposable
 {
-    /// <summary>The kind of link ("kenwood").</summary>
+    /// <summary>The kind of link ("kenwood", "tci", "hamlib", "rigctld", "flrig").</summary>
     string Kind { get; }
 
     /// <summary>What is known of the rig now. Never null.</summary>

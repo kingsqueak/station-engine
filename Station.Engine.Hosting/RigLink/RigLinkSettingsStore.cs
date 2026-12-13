@@ -8,19 +8,30 @@ namespace SimpleHPSDR.Server;
 /// <summary>The operator's rig link: which rig is controlled beside a USB receiver, and how.</summary>
 public sealed record RigLinkSettings
 {
-    public static readonly int[] BaudRates = [4800, 9600, 19200, 38400, 57600, 115200];
+    public static readonly int[] BaudRates = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200];
     public const int MaxCwOffsetHz = 2000;
 
     /// <summary>The link runs while a USB receiver is the connected radio.</summary>
     public bool Enabled { get; init; }
-    /// <summary>The kind of link: "kenwood" (serial CAT) or "tci" (a client of 590Ctrl's or another TCI server).</summary>
+    /// <summary>The kind of link: "kenwood" (serial CAT), "tci" (a client of 590Ctrl's or another TCI server),
+    /// "hamlib" (rigctld started here), "rigctld" (one running elsewhere) or "flrig".</summary>
     public string Kind { get; init; } = KenwoodRigLink.KindName;
-    /// <summary>The serial port (kind "kenwood").</summary>
+    /// <summary>The serial port (kinds "kenwood" and "hamlib").</summary>
     public string Port { get; init; } = "";
-    /// <summary>The TCI server's host name or address (kind "tci").</summary>
+    /// <summary>The host name or address of the TCI server, rigctld or flrig (kinds "tci", "rigctld", "flrig").</summary>
     public string Host { get; init; } = "";
     /// <summary>The TCI server's port (kind "tci"). 40001 is 590Ctrl's and ExpertSDR's.</summary>
     public int TciPort { get; init; } = TciRigLink.DefaultPort;
+    /// <summary>rigctld's port (kind "rigctld"). 4532 is its own default.</summary>
+    public int RigctldPort { get; init; } = HamlibRigLink.DefaultPort;
+    /// <summary>flrig's XML-RPC port (kind "flrig"). 12345 as delivered.</summary>
+    public int FlrigPort { get; init; } = FlrigRigLink.DefaultPort;
+    /// <summary>Hamlib's number for the rig model (kind "hamlib"; <c>rigctld -l</c>). 0: not chosen.</summary>
+    public int HamlibModel { get; init; }
+    /// <summary>More of rigctld's -C options (kind "hamlib"), as "name=value,name=value": civaddr=0x94 and the like.</summary>
+    public string HamlibConf { get; init; } = "";
+    /// <summary>rigctld's path (kind "hamlib"). Empty: looked for in the usual places.</summary>
+    public string RigctldPath { get; init; } = "";
     /// <summary>The port's speed. A TS-590's USB port is 115200 as delivered (menu 68 on the SG, 62 on the S).</summary>
     public int Baud { get; init; } = 115200;
     /// <summary>Assert RTS. A TS-590 answers only while it is asserted. (DTR is always held low and is not
@@ -54,14 +65,53 @@ public sealed record RigLinkSettings
 
     public bool IsTci => Kind == TciRigLink.KindName;
 
-    /// <summary>A link is set up: enabled, with a port or a TCI server. Bias T stays off while this is true.</summary>
-    public bool IsSetUp => Enabled && (IsTci ? Host.Length > 0 : Port.Length > 0);
+    /// <summary>The link goes to a program over the network (a host and port), not to a serial port.</summary>
+    public bool IsNetwork => Kind is TciRigLink.KindName or HamlibRigLink.NetKindName or FlrigRigLink.KindName;
 
-    /// <summary>Where the link goes, for the log: the serial port or the TCI server.</summary>
-    public string Endpoint => IsTci ? $"{Host}:{TciPort}" : Port;
+    /// <summary>A link is set up: enabled, with what its kind needs. Bias T stays off while this is true.</summary>
+    public bool IsSetUp => Enabled && Kind switch
+    {
+        HamlibRigLink.KindName => HamlibModel > 0 && (Port.Length > 0 || HamlibModel == RigctldRunner.DummyModel),
+        _ when IsNetwork => Host.Length > 0,
+        _ => Port.Length > 0,
+    };
+
+    /// <summary>The network port of the kind in use (TCI, rigctld or flrig).</summary>
+    public int NetPort => Kind switch
+    {
+        HamlibRigLink.NetKindName => RigctldPort,
+        FlrigRigLink.KindName => FlrigPort,
+        _ => TciPort,
+    };
+
+    /// <summary>Where the link goes, for the log.</summary>
+    public string Endpoint => Kind switch
+    {
+        HamlibRigLink.KindName => $"rigctld -m {HamlibModel} {Port}".TrimEnd(),
+        _ when IsNetwork => $"{Host}:{NetPort}",
+        _ => Port,
+    };
 
     /// <summary>The kinds of link there are.</summary>
-    public static readonly string[] Kinds = [KenwoodRigLink.KindName, TciRigLink.KindName];
+    public static readonly string[] Kinds =
+        [KenwoodRigLink.KindName, TciRigLink.KindName, HamlibRigLink.KindName, HamlibRigLink.NetKindName, FlrigRigLink.KindName];
+
+    /// <summary>rigctld's -C options as the operator may give them: name=value pairs, nothing a shell would read,
+    /// and nothing about the port's lines or PTT (DTR and RTS can key a rig; PTT is keyed only by command).</summary>
+    public static bool IsValidHamlibConf(string? conf)
+    {
+        if (string.IsNullOrEmpty(conf)) return true;
+        if (conf.Length > 200 || !System.Text.RegularExpressions.Regex.IsMatch(conf.Trim(),
+                @"^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.:/\-]+(,[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.:/\-]+)*$"))
+            return false;
+        foreach (string pair in conf.Trim().Split(','))
+        {
+            string name = pair[..pair.IndexOf('=')].ToLowerInvariant();
+            if (name.StartsWith("dtr") || name.StartsWith("rts") || name.StartsWith("ptt") || name.StartsWith("dcd"))
+                return false;
+        }
+        return true;
+    }
 
     /// <summary>These settings with the values <paramref name="change"/> gives put over them.</summary>
     public RigLinkSettings With(RigLinkSettingsChange change) => Sanitize(this with
@@ -71,6 +121,11 @@ public sealed record RigLinkSettings
         Port = change.Port ?? Port,
         Host = change.Host ?? Host,
         TciPort = change.TciPort ?? TciPort,
+        RigctldPort = change.RigctldPort ?? RigctldPort,
+        FlrigPort = change.FlrigPort ?? FlrigPort,
+        HamlibModel = change.HamlibModel ?? HamlibModel,
+        HamlibConf = change.HamlibConf ?? HamlibConf,
+        RigctldPath = change.RigctldPath ?? RigctldPath,
         Baud = change.Baud ?? Baud,
         Rts = change.Rts ?? Rts,
         FollowRig = change.FollowRig ?? FollowRig,
@@ -84,18 +139,29 @@ public sealed record RigLinkSettings
     /// <summary>What a hand-edited or older row is brought to before it is used.</summary>
     public static RigLinkSettings Sanitize(RigLinkSettings s)
     {
-        // "ws://host:40002/" or "host:40002" typed into the host field: the port goes where it belongs.
+        // "ws://host:40002/", "http://host:12345/RPC2" or "host:4532" typed into the host field: the port goes
+        // where the kind's belongs.
+        string kind = Kinds.FirstOrDefault(k => string.Equals(k, s.Kind?.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? KenwoodRigLink.KindName;
         string host = (s.Host ?? "").Trim();
-        int tciPort = s.TciPort;
-        if (host.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)) host = host[5..];
-        host = host.TrimEnd('/');
+        foreach (string scheme in new[] { "ws://", "http://" })
+            if (host.StartsWith(scheme, StringComparison.OrdinalIgnoreCase)) host = host[scheme.Length..];
+        int slash = host.IndexOf('/');
+        if (slash >= 0) host = host[..slash];
         int colon = host.LastIndexOf(':');
-        if (colon > 0 && host.IndexOf(':') == colon && int.TryParse(host[(colon + 1)..], out int typed))
+        // "host:port", or "[::1]:port" for an IPv6 address (a bare IPv6 address has more than one colon).
+        bool bracketed = host.StartsWith('[') && colon > 0 && host[colon - 1] == ']';
+        if (colon > 0 && (host.IndexOf(':') == colon || bracketed) && int.TryParse(host[(colon + 1)..], out int typed))
         {
-            tciPort = typed;
-            host = host[..colon];
+            host = bracketed ? host[1..(colon - 1)] : host[..colon];
+            s = kind switch
+            {
+                HamlibRigLink.NetKindName => s with { RigctldPort = typed },
+                FlrigRigLink.KindName => s with { FlrigPort = typed },
+                _ => s with { TciPort = typed },
+            };
         }
-        return SanitizeRest(s with { Host = host, TciPort = tciPort });
+        return SanitizeRest(s with { Kind = kind, Host = host });
     }
 
     private static RigLinkSettings SanitizeRest(RigLinkSettings s) => s with
@@ -104,6 +170,11 @@ public sealed record RigLinkSettings
             ?? KenwoodRigLink.KindName,
         Port = (s.Port ?? "").Trim(),
         TciPort = s.TciPort is > 0 and <= 65535 ? s.TciPort : TciRigLink.DefaultPort,
+        RigctldPort = s.RigctldPort is > 0 and <= 65535 ? s.RigctldPort : HamlibRigLink.DefaultPort,
+        FlrigPort = s.FlrigPort is > 0 and <= 65535 ? s.FlrigPort : FlrigRigLink.DefaultPort,
+        HamlibModel = Math.Max(0, s.HamlibModel),
+        HamlibConf = IsValidHamlibConf(s.HamlibConf) ? (s.HamlibConf ?? "").Trim() : "",
+        RigctldPath = (s.RigctldPath ?? "").Trim(),
         Baud = BaudRates.Contains(s.Baud) ? s.Baud : 115200,
         CwOffsetHz = Math.Clamp(s.CwOffsetHz, -MaxCwOffsetHz, MaxCwOffsetHz),
         // A row from before keying existed has no time-out: the default, never "none".
@@ -119,6 +190,11 @@ public sealed record RigLinkSettingsChange
     public string? Port { get; init; }
     public string? Host { get; init; }
     public int? TciPort { get; init; }
+    public int? RigctldPort { get; init; }
+    public int? FlrigPort { get; init; }
+    public int? HamlibModel { get; init; }
+    public string? HamlibConf { get; init; }
+    public string? RigctldPath { get; init; }
     public int? Baud { get; init; }
     public bool? Rts { get; init; }
     public bool? FollowRig { get; init; }
@@ -160,6 +236,11 @@ public sealed class RigLinkSettingsStore : IDisposable
                 Port = e.Port ?? "",
                 Host = e.Host ?? "",
                 TciPort = e.TciPort,
+                RigctldPort = e.RigctldPort,
+                FlrigPort = e.FlrigPort,
+                HamlibModel = e.HamlibModel,
+                HamlibConf = e.HamlibConf ?? "",
+                RigctldPath = e.RigctldPath ?? "",
                 Baud = e.Baud,
                 Rts = e.Rts,
                 FollowRig = e.FollowRig,
@@ -186,6 +267,11 @@ public sealed class RigLinkSettingsStore : IDisposable
             e.Port = settings.Port;
             e.Host = settings.Host;
             e.TciPort = settings.TciPort;
+            e.RigctldPort = settings.RigctldPort;
+            e.FlrigPort = settings.FlrigPort;
+            e.HamlibModel = settings.HamlibModel;
+            e.HamlibConf = settings.HamlibConf;
+            e.RigctldPath = settings.RigctldPath;
             e.Baud = settings.Baud;
             e.Rts = settings.Rts;
             e.FollowRig = settings.FollowRig;
@@ -211,6 +297,11 @@ public sealed class RigLinkSettingsStore : IDisposable
         public string? Port { get; set; }
         public string? Host { get; set; }
         public int TciPort { get; set; } = TciRigLink.DefaultPort;
+        public int RigctldPort { get; set; } = HamlibRigLink.DefaultPort;
+        public int FlrigPort { get; set; } = FlrigRigLink.DefaultPort;
+        public int HamlibModel { get; set; }
+        public string? HamlibConf { get; set; }
+        public string? RigctldPath { get; set; }
         public int Baud { get; set; } = 115200;
         public bool Rts { get; set; } = true;
         public bool FollowRig { get; set; } = true;
