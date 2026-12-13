@@ -81,6 +81,15 @@ public unsafe class SdrPlayLayoutTests
 /// <summary>The RSPduo as one receiver, and the other models' inputs and switches, without a radio.</summary>
 public unsafe class SdrPlayModelTests
 {
+    [Theory]
+    [InlineData(1000u, 1000u, 0L)]                  // no gap
+    [InlineData(1000u, 1504u, 504L)]                // 504 samples lost
+    [InlineData(4294967000u, 200u, 496L)]           // lost across the 32-bit wrap
+    [InlineData(1000u, 900u, 0L)]                   // a step back: a fresh start, not 4,294,967,196 lost
+    [InlineData(5000u, 0u, 0L)]                     // the count started again from 0
+    public void ASampleGapIsCountedOnlyForward(uint expected, uint first, long lost) =>
+        Assert.Equal(lost, SdrPlaySource.SampleGap(expected, first));
+
     [Fact]
     public void EachModelOffersItsOwnInputs()
     {

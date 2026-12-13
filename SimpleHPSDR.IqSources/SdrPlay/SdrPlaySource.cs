@@ -1126,9 +1126,12 @@ public sealed unsafe class SdrPlaySource : IIqSource
         uint first = p->FirstSampleNum;
         if (_haveSampleNum && !reset && first != _nextSampleNum)
         {
-            dropped = unchecked((uint)(first - _nextSampleNum));
-            Interlocked.Add(ref _dropped, dropped);
-            Interlocked.Increment(ref _droppedEvents);
+            dropped = SampleGap(_nextSampleNum, first);
+            if (dropped > 0)
+            {
+                Interlocked.Add(ref _dropped, dropped);
+                Interlocked.Increment(ref _droppedEvents);
+            }
         }
         _nextSampleNum = unchecked(first + (uint)n);
         _haveSampleNum = true;
@@ -1219,6 +1222,18 @@ public sealed unsafe class SdrPlaySource : IIqSource
     {
         if (err != Err.Success)
             throw new InvalidOperationException($"Could not {doing}: {Native.ErrorText(err)}.");
+    }
+
+    /// <summary>
+    /// Samples lost between the block expected (<paramref name="expected"/>, the sample number after the last
+    /// block) and the one that came (<paramref name="first"/>). The numbers are 32-bit and wrap, so the step is
+    /// taken as signed: a block a little behind the expected one (the API restarting its count, or repeating
+    /// itself) is a fresh start, not four billion samples lost. 0 for no gap or a step back.
+    /// </summary>
+    internal static long SampleGap(uint expected, uint first)
+    {
+        int step = unchecked((int)(first - expected));
+        return step > 0 ? step : 0;
     }
 
     internal static string ModelName(byte hwVer) => hwVer switch
