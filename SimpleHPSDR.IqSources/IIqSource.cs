@@ -94,4 +94,11 @@ public interface IIqSource : IDisposable
     /// <summary>How many overloads the radio has reported since this source was made, so that one too short
     /// to be seen in <see cref="Overloaded"/> between two looks is not missed.</summary>
     long OverloadCount => 0;
+
+    /// <summary>
+    /// A transmitter on the same antenna feed is keyed: the automatic gain stands still and overload reports
+    /// are not acted on, and on release the gain is back where it was before the transmission. Without this
+    /// each over leaves the receiver turned down for many seconds. Set by the rig link.
+    /// </summary>
+    bool HoldGain { get => false; set { } }
 }

@@ -377,6 +377,7 @@ public static class RadioConnectionEndpoints
             DspPipelineService dsp,
             WdspWisdomInitializer wisdom,
             UsbReceiverSettingsStore usbSettings,
+            RigLinkService rigLink,
             HttpContext ctx) =>
         {
             log.LogInformation(
@@ -398,6 +399,14 @@ public static class RadioConnectionEndpoints
                 // What was saved for this receiver, with what the request names put over it.
                 string serial = req.Serial.Trim();
                 var settings = usbSettings.Get(serial).With(new UsbReceiverSettings { Antenna = req.Antenna, ZeroIf = req.ZeroIf });
+                // A rig link is set up: the antenna may share a feed with a transmitter. Bias T saved
+                // from before the link existed is not applied, and is switched off for good.
+                if (rigLink.IsSetUp && settings.BiasT == true)
+                {
+                    settings = settings with { BiasT = false };
+                    usbSettings.Merge(serial, new UsbReceiverSettings { BiasT = false });
+                    log.LogWarning("api.connect.usb serial={Serial}: saved bias T switched off, a rig link is set up", serial);
+                }
                 int rateHz = await dsp.ConnectIqSourceAsync(
                     family, serial, req.SampleRate, ctx.RequestAborted, settings.ZeroIf ?? false, settings.Antenna, settings)
                     .ConfigureAwait(false);
@@ -447,8 +456,11 @@ public static class RadioConnectionEndpoints
             UsbReceiverSettings change,
             DspPipelineService dsp,
             UsbReceiverSettingsStore usbSettings,
+            RigLinkService rigLink,
             HttpContext ctx) =>
         {
+            if (change.BiasT == true && rigLink.IsSetUp)
+                return Results.Conflict(new { error = RigLinkService.BiasTRefused });
             if (change.Ppm is double ppm && (!double.IsFinite(ppm) || Math.Abs(ppm) > UsbReceiverControl.MaxPpm))
                 return Results.BadRequest(new { error = $"ppm must be between -{UsbReceiverControl.MaxPpm} and {UsbReceiverControl.MaxPpm}." });
             if (change.GainStep is < 0)

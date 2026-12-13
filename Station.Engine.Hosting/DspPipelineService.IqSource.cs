@@ -33,6 +33,27 @@ public partial class DspPipelineService
     /// <summary>The USB receiver connected now, or null.</summary>
     public IIqSource? ActiveIqSource => _iqSource;
 
+    // The analog rig beside the receiver is keyed, as the rig link reports it. The receiver hears the
+    // transmission at full scale on the shared antenna feed: its audio is silenced (read in the audio
+    // mix) and its automatic gain is held, so an over does not leave it turned down afterwards.
+    private volatile bool _rigTransmitMute;
+
+    /// <summary>Called by RigLinkService when the rig's transmit state changes, and with both false when
+    /// its link stops. <paramref name="mute"/> silences the receiver's audio; <paramref name="holdGain"/>
+    /// freezes its automatic gain.</summary>
+    internal void SetRigTransmitting(bool mute, bool holdGain)
+    {
+        _rigTransmitMute = mute;
+        if (_iqSource is { } source)
+        {
+            try { source.HoldGain = holdGain; }
+            catch (Exception ex) { _log.LogDebug(ex, "dsp.pipeline usb hold gain threw"); }
+        }
+    }
+
+    /// <summary>True while the receiver's audio is silenced for the rig's transmission.</summary>
+    internal bool RigTransmitMute => _rigTransmitMute;
+
     /// <summary>Samples the connected USB receiver's stream has lost since it was connected.</summary>
     public long IqSourceDroppedSamples => Interlocked.Read(ref _iqDroppedSamples);
 
@@ -496,6 +517,7 @@ public partial class DspPipelineService
     {
         var source = _iqSource;
         _iqSource = null;
+        _rigTransmitMute = false;
         Interlocked.Increment(ref _iqGeneration);
         var tuner = _iqTuner;
         _iqTuner = null;

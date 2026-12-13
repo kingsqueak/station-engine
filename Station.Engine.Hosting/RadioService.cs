@@ -1493,6 +1493,8 @@ public sealed partial class RadioService : IDisposable
         MaxReceivers = EffectiveMaxReceivers,
         ConnectedProtocol = ConnectedProtocolLocked(),
         TransmitAvailable = !TransmitUnavailable,
+        RigLink = _rigLinkState,
+        RigTransmitting = _rigTransmitting,
     };
 
     public StateDto Snapshot()
@@ -2973,7 +2975,7 @@ public sealed partial class RadioService : IDisposable
     internal StateDto SetPaCalibrationVfo(long hz) =>
         SetVfoCore(hz, fromExternal: true, paCalibrationOwner: true);
 
-    private StateDto SetVfoCore(long hz, bool fromExternal, bool paCalibrationOwner)
+    private StateDto SetVfoCore(long hz, bool fromExternal, bool paCalibrationOwner, bool fromRig = false)
     {
         long clamped = ClampTuningFrequency(hz);
         // VFO lock guards operator dial tuning only. External sources
@@ -3007,7 +3009,10 @@ public sealed partial class RadioService : IDisposable
         // always resolves to an on-screen frequency, and the visible span is
         // ⊆ the sample window, so clicks never trip the guard; only wheel /
         // keyboard / typed tuning can push the dial out, and that recenters.
-        if (ctun && !fromExternal)
+        // fromRig (the rig link, a USB receiver only): the analog rig's knob is an external
+        // source in every other respect, but with CTUN on its dial roams over a still display
+        // like the operator's own, which is the point of a panadapter beside a rig.
+        if (ctun && (!fromExternal || fromRig))
         {
             long shiftHz = CwOffset.EffectiveLoHz(currentMode, clamped) - currentLo;
             long ifCapHz = (long)(sampleRate * 0.45);
@@ -7921,6 +7926,8 @@ public sealed partial class RadioService : IDisposable
                     MaxReceivers = EffectiveMaxReceivers,
                     ConnectedProtocol = ConnectedProtocolLocked(),
                     TransmitAvailable = !TransmitUnavailable,
+                    RigLink = _rigLinkState,
+                    RigTransmitting = _rigTransmitting,
                     // Mirror of the shared voice low cut (SSB/AM memory) so
                     // the pipeline and clients see the AM high-pass value.
                     TxLowCutHz = _ssbTxFilter.LoAbs,

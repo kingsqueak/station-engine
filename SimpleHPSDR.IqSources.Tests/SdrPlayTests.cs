@@ -342,3 +342,97 @@ public class IfGainTests
         Assert.Equal(20, SdrPlaySource.NextIfGr(20, -120));
     }
 }
+
+/// <summary>The IF gain follows the level of the last seconds, not each reading.</summary>
+public class IfGainTrimTests
+{
+    private readonly IfGainTrim _trim = new(-30, 20, 59);
+    private int _gr = 40;
+    private int _changes;
+
+    // One reading: the samples' level when the band's own level (with no reduction) is as given.
+    private void Read(double bandLevel)
+    {
+        int next = _trim.Next(_gr, bandLevel - _gr);
+        if (next != _gr) _changes++;
+        _gr = next;
+    }
+
+    private void Settle(double bandLevel)
+    {
+        for (int i = 0; i < IfGainTrim.QuickReadings; i++) Read(bandLevel);
+        _changes = 0;
+    }
+
+    [Fact]
+    public void AfterAResetTheGainGoesStraightToTheLevel()
+    {
+        Read(16);       // -24 dBFS at a reduction of 40: 6 dB too strong
+        Assert.Equal(46, _gr);
+        Read(16);
+        Assert.Equal(46, _gr);
+    }
+
+    [Fact]
+    public void StaticCrashesDoNotMoveTheGain()
+    {
+        Settle(16);
+        // A minute of a steady band with a crash of 8 to 12 dB every second or so, one or two readings long.
+        for (int i = 0; i < 600; i++)
+        {
+            bool crash = i % 11 == 0 || i % 37 == 1;
+            Read(16 + (crash ? 8 + i % 5 : (i % 3) - 1));
+        }
+        Assert.Equal(0, _changes);
+        Assert.Equal(46, _gr);
+    }
+
+    [Fact]
+    public void ALastingChangeOfLevelIsFollowedOnceWithinAFewSeconds()
+    {
+        Settle(16);
+        for (int i = 0; i < IfGainTrim.Gap; i++) Read(16);
+        int n = 0;
+        while (_gr == 46 && n < 100) { Read(23); n++; }     // the band comes up 7 dB and stays
+        Assert.Equal(53, _gr);
+        Assert.InRange(n, IfGainTrim.Window / 2, IfGainTrim.Window);
+        for (int i = 0; i < 100; i++) Read(23);
+        Assert.Equal(1, _changes);
+    }
+
+    [Fact]
+    public void ASmallLastingChangeIsLeftAlone()
+    {
+        Settle(16);
+        for (int i = 0; i < 200; i++) Read(18);
+        Assert.Equal(0, _changes);
+    }
+
+    [Fact]
+    public void AStrongSignalThatStaysIsTakenDownAtOnce()
+    {
+        Settle(16);
+        for (int i = 0; i < IfGainTrim.Gap; i++) Read(16);
+        Read(36);       // 20 dB up: one reading could be a crash
+        Read(36);
+        Assert.Equal(46, _gr);
+        Read(36);
+        Assert.Equal(59, _gr);      // the radio's most reduction
+    }
+
+    [Fact]
+    public void ChangesFromTheMedianKeepTheirDistance()
+    {
+        Settle(16);
+        // The level climbs a dB every half second: the gain follows in steps, seconds apart.
+        var at = new List<int>();
+        for (int i = 0; i < 300; i++)
+        {
+            int before = _gr;
+            Read(16 + i / 5);
+            if (_gr != before) at.Add(i);
+        }
+        Assert.True(at.Count > 2);
+        for (int i = 1; i < at.Count; i++) Assert.True(at[i] - at[i - 1] >= IfGainTrim.Gap, $"{at[i - 1]} then {at[i]}");
+    }
+}

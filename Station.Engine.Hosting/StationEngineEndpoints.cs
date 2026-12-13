@@ -174,6 +174,7 @@ public static class StationEngineEndpoints
         endpoints.MapTciEndpoints();
         endpoints.MapHfAutoEndpoints();
         endpoints.MapCatEndpoints();
+        endpoints.MapRigLinkEndpoints();
         // Client-error beacon fallback transport (the /ws diagnostic frame is
         // preferred); without this route uncaught SPA errors vanish in local
         // attach whenever the websocket is closed or reconnecting.

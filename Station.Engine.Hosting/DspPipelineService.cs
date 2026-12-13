@@ -10405,7 +10405,11 @@ public partial class DspPipelineService : BackgroundService,
         // Full duplex: while keyed (or draining post-TX), DUP keeps every
         // unmuted receiver flowing through the mix. With DUP off, or while
         // PureSignal owns RXA for feedback, TX suppression excludes them all.
+        // _rigTransmitMute: the analog rig beside a USB receiver is keyed (set only by the rig
+        // link, only on a USB radio); the receiver hears it at full scale.
+        bool rigTransmitMute = _rigTransmitMute;
         bool rx1Muted = IsReceiverMuted(state, 0)
+            || rigTransmitMute
             || (suppressRxAudioForTx && !allowLocalRxDuringSuppression);
         if (rx1Muted && audioSampleCount > 0)
             audioBuf.AsSpan(0, audioSampleCount).Clear();
@@ -10495,6 +10499,7 @@ public partial class DspPipelineService : BackgroundService,
             // secondary remains audible while keyed/draining; with DUP off,
             // every secondary drops out during suppression, same as RX1 above.
             if (IsReceiverMuted(state, ri)
+                || rigTransmitMute
                 || (suppressRxAudioForTx && !allowLocalRxDuringSuppression))
                 continue;
             _mixSlices[mixSliceCount++] = new RxAudioSlice(sec.AudioBuf, n, fadeRemaining, PanSide: panSides[ri]);

@@ -101,6 +101,7 @@ public sealed class ToneIqSource : IIqSource
     public bool FmNotch { get => false; set { } }
     public double Ppm { get; set; }
     public bool AutoGain { get; set; }
+    public bool HoldGain { get; set; }
     public int GainStep { get; set; }
     public int MaxGainStep => 3;
     public int MostGainSteps => 3;

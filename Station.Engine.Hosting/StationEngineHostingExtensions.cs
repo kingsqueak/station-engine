@@ -77,6 +77,7 @@ public static class StationEngineHostingExtensions
         services.AddSingleton<PreferredRadioStore>();
         services.AddSingleton<SMeterCalibrationStore>();
         services.AddSingleton<UsbReceiverSettingsStore>();
+        services.AddSingleton<RigLinkSettingsStore>();
         services.AddSingleton(sp => new PsSettingsStore(
             sp.GetRequiredService<ILogger<PsSettingsStore>>(),
             PrefsDbPath.EngineGet()));
@@ -245,6 +246,11 @@ public static class StationEngineHostingExtensions
 
         services.AddTciServices();
         services.AddCatServices();
+
+        // The rig link: an analog transceiver controlled beside a USB receiver. Idle (its port
+        // closed) with any other radio.
+        services.AddSingleton<RigLinkService>();
+        services.AddHostedService(sp => sp.GetRequiredService<RigLinkService>());
 
         return services;
     }

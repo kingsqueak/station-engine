@@ -1540,6 +1540,13 @@ public sealed record StateDto(
     // engine runs under its receive-only policy. The app greys its TX controls.
     bool TransmitAvailable = true,
 
+    // The rig link: an analog transceiver controlled beside a USB receiver. RigLink is null
+    // when no link is running, else "opening", "connected", "notAnswering", "poweredOff" or
+    // "portError". RigTransmitting is true while that rig is keyed: the receiver's audio is
+    // muted and the app marks its display.
+    string? RigLink = null,
+    bool RigTransmitting = false,
+
     // ---- VFO lock (Thetis chkVFOLock) ----
     // Pure software guard: when true, operator dial tuning (panadapter click,
     // wheel, typed entry) is rejected so an accidental knob bump can't move the

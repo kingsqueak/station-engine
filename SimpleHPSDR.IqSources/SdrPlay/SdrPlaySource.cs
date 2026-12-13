@@ -221,7 +221,8 @@ public sealed unsafe class SdrPlaySource : IIqSource
     public long DeliveredSamples => Interlocked.Read(ref _delivered);
 
     // ---- IF gain ----------------------------------------------------------------------------
-    private const double IfSetPointDbfs = AgcSetPointDbfs, IfDeadbandDb = 3, DwellMs = 250;
+    private const double IfSetPointDbfs = AgcSetPointDbfs, DwellMs = 250;
+    private readonly IfGainTrim _ifTrim = new(IfSetPointDbfs, MinIfGr, MaxIfGr);
     private const int PowerEvery = 8, PowerEnough = 2000;
     private readonly object _powerLock = new();     // a leaf: nothing else is taken inside it
     private double _powerSum;
@@ -239,12 +240,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
     /// against full scale) at a reduction of <paramref name="gr"/>: what brings them to the set point,
     /// within the radio's range; no change for a small error.
     /// </summary>
-    internal static int NextIfGr(int gr, double dbfs)
-    {
-        double error = dbfs - IfSetPointDbfs;
-        if (Math.Abs(error) < IfDeadbandDb) return gr;
-        return Math.Clamp(gr + (int)Math.Round(error), MinIfGr, MaxIfGr);
-    }
+    internal static int NextIfGr(int gr, double dbfs) => IfGainTrim.Direct(gr, dbfs, IfSetPointDbfs, MinIfGr, MaxIfGr);
 
     // The mean power of the samples since this was last called, or null with too few to go by.
     private double? TakePower()
@@ -414,6 +410,9 @@ public sealed unsafe class SdrPlaySource : IIqSource
                 _activeStep = Math.Min(_gainStep, MaxLnaState(centerHz));
                 _grCmd = _ifGr = Math.Clamp(_ifGr, MinIfGr, MaxIfGr);
                 TakePower();
+                _holdApplied = false;
+                _heldGain = null;
+                _gainHistoryAt = _gainHistoryCount = 0;
                 p->DevParams->FsFreq.FsHz = adcHz;
                 if (isDx) p->DevParams->RspDxParams.AntennaSel = Antennas.ToList().IndexOf(_antenna);
                 WriteBiasT(p, out _, out _);
@@ -445,7 +444,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
                 _announceRetune = true;
                 _overloaded = false;
                 _haveSampleNum = false;
-                _auto.Reset();
+                _auto.Reset(); _ifTrim.Reset();
                 var initErr = Native.Init(_device.Dev, &fns, (void*)GCHandle.ToIntPtr(_self));
                 if (initErr != Err.Success)
                     throw new InvalidOperationException($"Could not start the radio: {Native.ErrorText(initErr)}.");
@@ -564,7 +563,11 @@ public sealed unsafe class SdrPlaySource : IIqSource
                 if (_refused.Add("frequency"))
                     Log($"the API refused a retune to {centerHz / 1e6:0.######} MHz: {Native.ErrorText(err)}");
             }
-            if (farMove) _auto.Reset();
+            if (farMove)
+            {
+                _auto.Reset();
+                _ifTrim.Reset();
+            }
             // Each band has its own number of LNA states; one that does not exist here is refused. With
             // the gain set by hand, the step set comes back on a band that has it.
             if (!_autoGain) SetLna(Math.Min(_gainStep, MaxLnaState(centerHz)));
@@ -599,7 +602,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
                 {
                     _params->DevParams->RspDxParams.AntennaSel = Antennas.ToList().IndexOf(value);
                     Send(Update.None, UpdateExt1.RspDxAntennaControl, "antenna");
-                    _auto.Reset();
+                    _auto.Reset(); _ifTrim.Reset();
                 }
                 Log($"antenna {was} -> {value}{(reopen ? ": opening the radio again on the other tuner" : "")}");
             }
@@ -677,7 +680,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
             WriteFmNotch(_params, out Update reason, out UpdateExt1 ext);
             Send(reason, ext, "MW/FM notch");
         }
-        _auto.Reset();
+        _auto.Reset(); _ifTrim.Reset();
         if (!_autoGain) SetLna(Math.Min(_gainStep, MaxLnaState(CenterHz)));
     }
 
@@ -797,7 +800,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
                 WriteFmNotch(_params, out Update reason, out UpdateExt1 ext);
                 if (reason != Update.None || ext != UpdateExt1.None)
                     Send(reason, ext, "MW/FM notch");
-                _auto.Reset();      // what overloads the radio has changed
+                _auto.Reset(); _ifTrim.Reset();      // what overloads the radio has changed
             }
         }
     }
@@ -848,6 +851,57 @@ public sealed unsafe class SdrPlaySource : IIqSource
         }
     }
 
+    // A transmitter on the same feed is keyed (IIqSource.HoldGain). Only the flag is set here: the work is
+    // done by Housekeeping, which has the lock, so the rig link never waits on a vendor call.
+    private volatile bool _holdGain;
+    private bool _holdApplied;
+    private (int Lna, int IfGr)? _heldGain;
+    // The LNA step and IF gain reduction of the last few housekeeping ticks, oldest first out: what the
+    // gain was before a transmission began, since the loops may have moved by the time we are told of it.
+    private const int GainHistoryTicks = 6;
+    private readonly (int Lna, int IfGr)[] _gainHistory = new (int, int)[GainHistoryTicks];
+    private int _gainHistoryAt, _gainHistoryCount;
+
+    public bool HoldGain
+    {
+        get => _holdGain;
+        set => _holdGain = value;
+    }
+
+    // Under _gate, with the radio running, each housekeeping tick. True while the gain is held.
+    private bool HoldGainTick()
+    {
+        bool hold = _holdGain;
+        if (hold != _holdApplied)
+        {
+            _holdApplied = hold;
+            if (hold)
+            {
+                _heldGain = _gainHistoryCount == GainHistoryTicks ? _gainHistory[_gainHistoryAt] : null;
+                Log("gain held: a transmitter on this feed is keyed");
+            }
+            else
+            {
+                // Back to where the gain was before the transmission, and the loops start afresh: neither the
+                // level measured during it nor the hold-off it would have earned is carried over.
+                if (_heldGain is { } held)
+                {
+                    if (_autoGain) SetLna(Math.Clamp(held.Lna, 0, MaxLnaState(CenterHz)));
+                    if (_ifAuto && !VendorIfAgc && held.IfGr != _grCmd) SetIfGr(held.IfGr, "IF gain");
+                }
+                _heldGain = null;
+                _auto.Reset();
+                TakePower();
+                Log("gain released");
+            }
+        }
+        if (hold) return true;
+        _gainHistory[_gainHistoryAt] = (_activeStep, _grCmd);
+        _gainHistoryAt = (_gainHistoryAt + 1) % GainHistoryTicks;
+        if (_gainHistoryCount < GainHistoryTicks) _gainHistoryCount++;
+        return false;
+    }
+
     public bool AutoGain
     {
         get => _autoGain;
@@ -856,7 +910,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
             lock (_gate)
             {
                 _autoGain = value;
-                _auto.Reset();
+                _auto.Reset(); _ifTrim.Reset();
                 if (!value && _running) SetLna(Math.Min(_gainStep, MaxLnaState(CenterHz)));
             }
         }
@@ -870,7 +924,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
             lock (_gate)
             {
                 _gainStep = Math.Max(0, value);
-                _auto.Reset();
+                _auto.Reset(); _ifTrim.Reset();
                 if (_running) SetLna(Math.Min(_gainStep, MaxLnaState(CenterHz)));
             }
         }
@@ -881,7 +935,10 @@ public sealed unsafe class SdrPlaySource : IIqSource
         if (state == _activeStep) return;
         Ch->TunerParams.Gain.LnaState = (byte)state;
         if (Send(Update.TunerGr, UpdateExt1.None, $"LNA state (to {state})") == Err.Success)
+        {
             _activeStep = state;
+            _ifTrim.Reset();        // the level at the IF has moved by the step
+        }
         else
             Ch->TunerParams.Gain.LnaState = (byte)_activeStep;
     }
@@ -923,11 +980,15 @@ public sealed unsafe class SdrPlaySource : IIqSource
                 if (_refused.Add("retune confirmation"))
                     Log($"a retune to {CenterHz / 1e6:0.######} MHz was not confirmed within {RetuneTimeoutMs:0} ms");
             }
-            // Trim the IF gain to the level of the samples, once a retune has settled.
+            // A transmitter on the same feed is keyed: both loops stand still (overload reports are still
+            // acknowledged above, or the API would stop sending them).
+            if (HoldGainTick()) return;
+            // Trim the IF gain to the level of the samples, once a retune has settled: to their level over
+            // the last seconds, not to each reading (IfGainTrim says why).
             if (_ifAuto && !VendorIfAgc && !_retunePending && Stopwatch.GetElapsedTime(_retuneStart).TotalMilliseconds > DwellMs
                 && TakePower() is double dbfs)
             {
-                int gr = NextIfGr(_grCmd, dbfs);
+                int gr = _ifTrim.Next(_grCmd, dbfs);
                 if (gr != _grCmd) SetIfGr(gr, "IF gain");
             }
             // Not in the middle of a retune: a gain change sent then holds it up.

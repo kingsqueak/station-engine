@@ -98,6 +98,42 @@ public sealed partial class RadioService
         });
     }
 
+    // ---- the rig link: an analog transceiver controlled beside the receiver (RigLinkService) ----
+
+    // Read in the state projection under _sync; written by RigLinkService's loop.
+    private volatile string? _rigLinkState;
+    private volatile bool _rigTransmitting;
+
+    /// <summary>True while the rig beside a USB receiver is keyed, as its link last reported.</summary>
+    public bool IsRigTransmitting => _rigTransmitting;
+
+    /// <summary>
+    /// The rig link's state for the app (<see cref="StateDto.RigLink"/>, <see cref="StateDto.RigTransmitting"/>).
+    /// Publishes the state when either changed.
+    /// </summary>
+    internal void SetRigLinkState(string? state, bool transmitting)
+    {
+        if (_rigLinkState == state && _rigTransmitting == transmitting) return;
+        _rigLinkState = state;
+        _rigTransmitting = transmitting;
+        Mutate(s => s);
+    }
+
+    /// <summary>VFO A's frequency and mode, for the rig link's follower: read many times a second, so
+    /// nothing is projected or copied.</summary>
+    internal (long VfoHz, RxMode Mode) SnapshotVfoAndMode()
+    {
+        lock (_sync) return (_state.VfoHz, _state.Mode);
+    }
+
+    /// <summary>
+    /// The rig's dial moved: bring VFO A to it. An external source like CAT (the VFO lock does not
+    /// stop it and no band memory is recalled: the rig has its own mode), but with CTUN on the dial
+    /// roams over a still display, as for the operator's own tuning.
+    /// </summary>
+    internal StateDto SetVfoFromRig(long hz) =>
+        SetVfoCore(hz, fromExternal: true, paCalibrationOwner: false, fromRig: true);
+
     public void MarkIqSourceDisconnected()
     {
         lock (_sync)
