@@ -76,6 +76,7 @@ public static class StationEngineHostingExtensions
         services.AddSingleton<FilterPresetStore>();
         services.AddSingleton<PreferredRadioStore>();
         services.AddSingleton<SMeterCalibrationStore>();
+        services.AddSingleton<UsbReceiverSettingsStore>();
         services.AddSingleton(sp => new PsSettingsStore(
             sp.GetRequiredService<ILogger<PsSettingsStore>>(),
             PrefsDbPath.EngineGet()));

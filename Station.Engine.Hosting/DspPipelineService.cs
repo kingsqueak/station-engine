@@ -10876,7 +10876,9 @@ public partial class DspPipelineService : BackgroundService,
             double transverterMeterCorrectionDb =
                 _radio.TransverterMeterCorrectionDb(state.VfoHz);
             double operatorSMeterOffsetDb = OperatorSMeterOffsetDb();
-            double baseRxCalOffsetDb = RadioCalibrations.RxMeterOffsetDb(
+            double baseRxCalOffsetDb = _iqSource is { } usbRx
+                ? IqSourceMeterOffsetDb(usbRx) + transverterMeterCorrectionDb
+                : RadioCalibrations.RxMeterOffsetDb(
                 _radio.EffectiveBoardKind,
                 _radio.EffectiveOrionMkIIVariant)
                 + transverterMeterCorrectionDb
@@ -10981,7 +10983,9 @@ public partial class DspPipelineService : BackgroundService,
                     continue;
                 }
                 var (_, secVfoHz, _, _, _) = SecondaryRxParams(state, ri);
-                double secBaseCalOffsetDb = RadioCalibrations.RxMeterOffsetDb(
+                double secBaseCalOffsetDb = _iqSource is { } usbSec
+                    ? IqSourceMeterOffsetDb(usbSec) + _radio.TransverterMeterCorrectionDb(secVfoHz)
+                    : RadioCalibrations.RxMeterOffsetDb(
                     _radio.EffectiveBoardKind,
                     _radio.EffectiveOrionMkIIVariant)
                     + _radio.TransverterMeterCorrectionDb(secVfoHz)

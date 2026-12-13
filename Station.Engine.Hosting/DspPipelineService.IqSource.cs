@@ -60,7 +60,8 @@ public partial class DspPipelineService
     /// is missing, in use by another program, or its software is not installed.
     /// </summary>
     public async Task<int> ConnectIqSourceAsync(
-        string family, string serial, int sampleRateHz, CancellationToken ct, bool zeroIf = false, string? antenna = null)
+        string family, string serial, int sampleRateHz, CancellationToken ct, bool zeroIf = false, string? antenna = null,
+        UsbReceiverSettings? settings = null)
     {
         _radio.NotifyOperatorConnectionAction();
         await _radio.RadioLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
@@ -82,10 +83,12 @@ public partial class DspPipelineService
             {
                 source.Serial = serial;
                 source.OnlyThisRadio = true;
+                // The operator's saved gain, notch, bias T and ppm, before the start (nothing is sent until then).
+                if (settings is not null) UsbReceiverControl.Apply(source, settings);
                 if (source is SdrPlaySource rsp) rsp.LowIf = !zeroIf;
                 // Before the start: the receiver opens on this socket (one it does not have falls back to its first).
                 if (!string.IsNullOrWhiteSpace(antenna))
-                    source.Antenna = antenna.Trim().Length == 1 ? "Antenna " + antenna.Trim().ToUpperInvariant() : antenna.Trim();
+                    source.Antenna = UsbReceiverControl.AntennaName(antenna);
                 long centreHz = _radio.ToHardwareFrequencyHz(_radio.Snapshot().RadioLoHz);
                 // The vendor's API blocks while it opens the radio: not on a request thread's time.
                 await Task.Run(() => source.Start(rateHz, centreHz), ct).ConfigureAwait(false);
@@ -409,6 +412,68 @@ public partial class DspPipelineService
         }
         ReconcileCwNoiseReductionAfterRerate(engine);
     }
+
+    // ---- receiver controls --------------------------------------------------------------------
+
+    /// <summary>The connected USB receiver's controls and state (GET /api/usb/receiver).</summary>
+    public UsbReceiverStatus IqSourceStatus() => UsbReceiverControl.Status(_iqSource, IqSourceDroppedSamples);
+
+    /// <summary>
+    /// Change the connected USB receiver's settings. All take effect at once but the choice of zero or
+    /// low IF, which restarts the receiver (a second or two without samples). Throws
+    /// <see cref="InvalidOperationException"/> when no USB receiver is connected.
+    /// </summary>
+    public async Task<UsbReceiverStatus> UpdateIqSourceAsync(UsbReceiverSettings change, CancellationToken ct)
+    {
+        await _radio.RadioLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var source = _iqSource ?? throw new InvalidOperationException("No USB receiver is connected.");
+            // The vendor's calls can block for a while: not on a request thread's time, nor under a lock of ours.
+            await Task.Run(() => UsbReceiverControl.Apply(source, change with { ZeroIf = null }), ct).ConfigureAwait(false);
+            if (change.ZeroIf is bool zeroIf && source is SdrPlaySource rsp && rsp.LowIf == zeroIf)
+                await RestartIqSourceCoreAsync(rsp, () => rsp.LowIf = !zeroIf, zeroIf ? "zero IF" : "low IF").ConfigureAwait(false);
+            _log.LogInformation("dsp.pipeline usb receiver settings {Change}", change);
+            return IqSourceStatus();
+        }
+        finally
+        {
+            _radio.RadioLifecycleGate.Release();
+        }
+    }
+
+    // With RadioLifecycleGate held: stop the receiver, change what is read only at its start, start it
+    // again at the same rate and centre. The DSP channel is left as it is: the rate does not change.
+    private async Task RestartIqSourceCoreAsync(IIqSource source, Action changeWhileStopped, string why)
+    {
+        int rateHz = Volatile.Read(ref _sampleRateHz);
+        StopIqSourceFlow(source);
+        await Task.Run(source.Stop).ConfigureAwait(false);
+        changeWhileStopped();
+        long centreHz = _radio.ToHardwareFrequencyHz(_radio.Snapshot().RadioLoHz);
+        try
+        {
+            await Task.Run(() => source.Start(rateHz, centreHz)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "dsp.pipeline usb restart for {Why} failed; disconnecting", why);
+            await DisconnectIqSourceCoreAsync(CancellationToken.None).ConfigureAwait(false);
+            throw new InvalidOperationException($"The receiver did not start again: {ex.Message}", ex);
+        }
+        _lastSentIqLoHz = centreHz;
+        StartIqSourceFlow(source, rateHz);
+        _log.LogInformation("dsp.pipeline usb restarted for {Why}", why);
+    }
+
+    // What the S-meter adds to WDSP's reading for a USB receiver, in place of the HPSDR board's offset and
+    // attenuator: the receiver's whole gain ahead of the samples comes off, so turning the LNA or the IF gain,
+    // or either automatic loop moving it, leaves the reading where it was. The reference level is the same
+    // for every SDRplay model in its own units (dB from the antenna to the converter): +10 dB brought an
+    // RSPdx into line with a TS-590SG's S-meter on the same signal (Chris, 2026-12-13; 0 read about 10 dB
+    // low). The operator's S-meter trim covers what is left.
+    internal const double IqSourceMeterReferenceDb = 10.0;
+    internal static double IqSourceMeterOffsetDb(IIqSource source) => IqSourceMeterReferenceDb - source.GainDb;
 
     // ---- disconnect -------------------------------------------------------------------------
 

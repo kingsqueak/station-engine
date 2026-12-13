@@ -302,6 +302,9 @@ public sealed unsafe class SdrPlaySource : IIqSource
     // With our own IF gain the reduction just sent counts at once: the radio's report of it comes later.
     public double GainDb => VendorIfAgc ? Volatile.Read(ref _gainDb) : Volatile.Read(ref _gainBase) - Volatile.Read(ref _grCmd);
     public bool Overloaded => _overloaded;
+    /// <summary>Overloads reported since the radio was made: a short one between two looks still counts.</summary>
+    public long OverloadCount => Interlocked.Read(ref _overloadReports);
+    private long _overloadReports;
     public int ActiveGainStep => _activeStep;
     public int MaxGainStep => MaxLnaState(CenterHz);
     /// <summary>The tuner in use (<see cref="Native.TunerA"/>, or <see cref="Native.TunerB"/> on an RSPduo's Tuner 2).</summary>
@@ -719,6 +722,18 @@ public sealed unsafe class SdrPlaySource : IIqSource
     // only there. Before the radio is found the model is not known (0), and the answer is yes.
     public bool HasBiasT => _device.HwVer is not Native.HwRsp1;
 
+    /// <summary>The socket the bias T puts DC on, once the model is known; null on a model without one.</summary>
+    public string? BiasTAntenna => _device.HwVer switch
+    {
+        Native.HwRsp1 or 0 => null,
+        Native.HwRspDx or Native.HwRspDxR2 or Native.HwRsp2 => "Antenna B",
+        Native.HwRspDuo => DuoTuner2,
+        _ => Antennas.Count > 0 ? Antennas[0] : "Antenna",
+    };
+
+    /// <summary>Lowest and highest IF gain reduction the radio takes, in dB.</summary>
+    public const int MinIfGainReductionDb = MinIfGr, MaxIfGainReductionDb = MaxIfGr;
+
     public bool BiasT
     {
         get => _biasT;
@@ -1119,6 +1134,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
                     break;
                 case EventId.PowerOverloadChange:
                     self._overloaded = *(int*)eventParams == 0;      // 0 detected, 1 corrected
+                    if (self._overloaded) Interlocked.Increment(ref self._overloadReports);
                     self._overloadAckPending = true;
                     break;
                 case EventId.RspDuoModeChange:

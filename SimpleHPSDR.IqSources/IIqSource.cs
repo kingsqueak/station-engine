@@ -91,4 +91,7 @@ public interface IIqSource : IDisposable
     /// <summary>Total gain ahead of the samples, in dB, for turning sample levels into signal levels.</summary>
     double GainDb { get; }
     bool Overloaded { get; }
+    /// <summary>How many overloads the radio has reported since this source was made, so that one too short
+    /// to be seen in <see cref="Overloaded"/> between two looks is not missed.</summary>
+    long OverloadCount => 0;
 }

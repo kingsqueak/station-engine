@@ -21,9 +21,9 @@ internal sealed record UsbConnectRequest(
     string? Serial,
     int SampleRate = 192_000,
     string? Family = null,
-    // Zero IF instead of low IF (SDRplay): see SdrPlaySource.LowIf.
-    bool ZeroIf = false,
-    // The antenna socket, as the receiver names it ("Antenna C") or its letter. Omitted: the receiver's first.
+    // Zero IF instead of low IF (SDRplay): see SdrPlaySource.LowIf. Omitted: as last saved for this receiver.
+    bool? ZeroIf = null,
+    // The antenna socket, as the receiver names it ("Antenna C") or its letter. Omitted: as last saved, else the receiver's first.
     string? Antenna = null);
 internal sealed record P1ConnectionIdentity(P1Radio? Probe, HpsdrBoardKind BoardKind);
 internal enum P2TakeoverPreflight
@@ -376,6 +376,7 @@ public static class RadioConnectionEndpoints
             RadioService radio,
             DspPipelineService dsp,
             WdspWisdomInitializer wisdom,
+            UsbReceiverSettingsStore usbSettings,
             HttpContext ctx) =>
         {
             log.LogInformation(
@@ -394,9 +395,15 @@ public static class RadioConnectionEndpoints
                 : req.Family.Trim();
             try
             {
+                // What was saved for this receiver, with what the request names put over it.
+                string serial = req.Serial.Trim();
+                var settings = usbSettings.Get(serial).With(new UsbReceiverSettings { Antenna = req.Antenna, ZeroIf = req.ZeroIf });
                 int rateHz = await dsp.ConnectIqSourceAsync(
-                    family, req.Serial.Trim(), req.SampleRate, ctx.RequestAborted, req.ZeroIf, req.Antenna).ConfigureAwait(false);
+                    family, serial, req.SampleRate, ctx.RequestAborted, settings.ZeroIf ?? false, settings.Antenna, settings)
+                    .ConfigureAwait(false);
                 var source = dsp.ActiveIqSource;
+                if (source?.Radio?.Serial is { Length: > 0 } opened)
+                    usbSettings.Merge(opened, new UsbReceiverSettings { Antenna = source.Antenna, ZeroIf = settings.ZeroIf ?? false });
                 return Results.Ok(new
                 {
                     protocol = "USB",
@@ -430,6 +437,41 @@ public static class RadioConnectionEndpoints
             p2AutoConnect.DisableForManualDisconnect();
             await dsp.DisconnectIqSourceAsync(ctx.RequestAborted).ConfigureAwait(false);
             return Results.Ok(new { status = "disconnected" });
+        });
+
+        // The connected USB receiver's controls: antenna, LNA, IF gain, notch, bias T, ppm, zero IF,
+        // and its overload state. A change is saved for that receiver's serial number.
+        endpoints.MapGet("/api/usb/receiver", (DspPipelineService dsp) => Results.Ok(dsp.IqSourceStatus()));
+
+        endpoints.MapPost("/api/usb/receiver", async (
+            UsbReceiverSettings change,
+            DspPipelineService dsp,
+            UsbReceiverSettingsStore usbSettings,
+            HttpContext ctx) =>
+        {
+            if (change.Ppm is double ppm && (!double.IsFinite(ppm) || Math.Abs(ppm) > UsbReceiverControl.MaxPpm))
+                return Results.BadRequest(new { error = $"ppm must be between -{UsbReceiverControl.MaxPpm} and {UsbReceiverControl.MaxPpm}." });
+            if (change.GainStep is < 0)
+                return Results.BadRequest(new { error = "gainStep must be 0 or more." });
+            try
+            {
+                var status = await dsp.UpdateIqSourceAsync(change, ctx.RequestAborted).ConfigureAwait(false);
+                if (status.Serial is { Length: > 0 } serial)
+                {
+                    // Save what the receiver took: an antenna it does not have, or a step past its last, is not kept.
+                    usbSettings.Merge(serial, change with
+                    {
+                        Antenna = change.Antenna is null ? null : status.Antenna,
+                        GainStep = change.GainStep is null ? null : status.GainStep,
+                        IfGainReductionDb = change.IfGainReductionDb is null ? null : status.IfGainReductionDb,
+                    });
+                }
+                return Results.Ok(status);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Conflict(new { error = ex.Message });
+            }
         });
 
         // Whether USB receivers are looked for, and what stands in the way when none is listed.

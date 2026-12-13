@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-FileCopyrightText: 2026 KC2RGW Chris
+
+using SimpleHPSDR.IqSources;
+using SimpleHPSDR.IqSources.SdrPlay;
+
+namespace SimpleHPSDR.Server;
+
+/// <summary>What GET /api/usb/receiver says: the connected USB receiver's controls and how it is doing.</summary>
+public sealed record UsbReceiverStatus
+{
+    public bool Connected { get; init; }
+    public string? Family { get; init; }
+    public string? Model { get; init; }
+    public string? Serial { get; init; }
+
+    public IReadOnlyList<string> Antennas { get; init; } = [];
+    public string? Antenna { get; init; }
+
+    /// <summary>LNA: an attenuation step, 0 the most gain. Under <see cref="AutoGain"/> the step is the receiver's
+    /// choice and <see cref="GainStep"/> the most gain it may use.</summary>
+    public bool AutoGain { get; init; }
+    public int GainStep { get; init; }
+    public int ActiveGainStep { get; init; }
+    /// <summary>The highest step at the present frequency.</summary>
+    public int MaxGainStep { get; init; }
+    /// <summary>The highest step this model has on any band.</summary>
+    public int MostGainSteps { get; init; }
+
+    /// <summary>The receiver has an IF gain the operator can set (SDRplay).</summary>
+    public bool HasIfGain { get; init; }
+    public bool IfAuto { get; init; }
+    public int IfGainReductionDb { get; init; }
+    public int MinIfGainReductionDb { get; init; }
+    public int MaxIfGainReductionDb { get; init; }
+
+    /// <summary>Total gain ahead of the samples, in dB (what the S-meter takes off).</summary>
+    public double GainDb { get; init; }
+    public bool Overloaded { get; init; }
+    /// <summary>Overloads reported since the receiver was connected.</summary>
+    public long OverloadCount { get; init; }
+
+    public bool HasBiasT { get; init; }
+    /// <summary>The socket the bias T feeds.</summary>
+    public string? BiasTAntenna { get; init; }
+    public bool BiasT { get; init; }
+    public bool HasFmNotch { get; init; }
+    public bool FmNotch { get; init; }
+    public double Ppm { get; init; }
+
+    /// <summary>The receiver can run at zero IF as well as low IF (SDRplay).</summary>
+    public bool HasZeroIf { get; init; }
+    public bool ZeroIf { get; init; }
+
+    /// <summary>Samples its stream has lost since it was connected.</summary>
+    public long LostSamples { get; init; }
+}
+
+/// <summary>Puts a USB receiver's settings on its source and reads them back.</summary>
+internal static class UsbReceiverControl
+{
+    /// <summary>Reference oscillator corrections beyond this are taken as a mistake.</summary>
+    public const double MaxPpm = 200;
+
+    /// <summary>
+    /// Put the values <paramref name="settings"/> gives on the source. Before the start, all of them;
+    /// on a running source, all but <see cref="UsbReceiverSettings.ZeroIf"/> take effect at once (that
+    /// one needs a restart, which the caller does).
+    /// </summary>
+    public static void Apply(IIqSource source, UsbReceiverSettings settings)
+    {
+        // The IF gain first: under the automatic LNA its level decides the next LNA step.
+        if (source is SdrPlaySource rsp)
+        {
+            if (settings.IfGainReductionDb is int gr) rsp.IfGainReductionDb = gr;
+            if (settings.IfAuto is bool ifAuto) rsp.IfAuto = ifAuto;
+            if (settings.ZeroIf is bool zeroIf && !rsp.IsRunning) rsp.LowIf = !zeroIf;
+        }
+        if (settings.GainStep is int step) source.GainStep = Math.Max(0, step);
+        if (settings.AutoGain is bool auto) source.AutoGain = auto;
+        if (settings.FmNotch is bool notch) source.FmNotch = notch;
+        if (settings.BiasT is bool biasT) source.BiasT = biasT;
+        if (settings.Ppm is double ppm && double.IsFinite(ppm)) source.Ppm = Math.Clamp(ppm, -MaxPpm, MaxPpm);
+        if (!string.IsNullOrWhiteSpace(settings.Antenna)) source.Antenna = AntennaName(settings.Antenna);
+    }
+
+    /// <summary>"C" as "Antenna C"; a full name as given.</summary>
+    public static string AntennaName(string antenna)
+    {
+        string a = antenna.Trim();
+        return a.Length == 1 ? "Antenna " + a.ToUpperInvariant() : a;
+    }
+
+    public static UsbReceiverStatus Status(IIqSource? source, long lostSamples)
+    {
+        if (source is null) return new UsbReceiverStatus();
+        var rsp = source as SdrPlaySource;
+        return new UsbReceiverStatus
+        {
+            Connected = true,
+            Family = source.Family,
+            Model = source.Radio?.Model,
+            Serial = source.Radio?.Serial ?? source.Serial,
+            Antennas = source.Antennas,
+            Antenna = source.Antenna,
+            AutoGain = source.AutoGain,
+            GainStep = source.GainStep,
+            ActiveGainStep = source.ActiveGainStep,
+            MaxGainStep = source.MaxGainStep,
+            MostGainSteps = source.MostGainSteps,
+            HasIfGain = rsp is not null,
+            IfAuto = rsp?.IfAuto ?? false,
+            IfGainReductionDb = rsp?.IfGainReductionDb ?? 0,
+            MinIfGainReductionDb = rsp is null ? 0 : SdrPlaySource.MinIfGainReductionDb,
+            MaxIfGainReductionDb = rsp is null ? 0 : SdrPlaySource.MaxIfGainReductionDb,
+            GainDb = Math.Round(source.GainDb, 1),
+            Overloaded = source.Overloaded,
+            OverloadCount = source.OverloadCount,
+            HasBiasT = source.HasBiasT,
+            BiasTAntenna = rsp?.BiasTAntenna,
+            BiasT = source.BiasT,
+            HasFmNotch = source.HasFmNotch,
+            FmNotch = source.FmNotch,
+            Ppm = source.Ppm,
+            HasZeroIf = rsp is not null,
+            ZeroIf = rsp is not null && !rsp.LowIf,
+            LostSamples = lostSamples,
+        };
+    }
+}

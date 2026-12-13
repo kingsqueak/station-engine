@@ -118,6 +118,72 @@ public sealed class UsbReceiverAttachTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SavedSettingsAreOnTheReceiverWhenItStarts()
+    {
+        var settings = new UsbReceiverSettings { AutoGain = true, GainStep = 2, Ppm = 1.5, Antenna = "B" };
+        await _dsp.ConnectIqSourceAsync(ToneIqSource.FamilyName, ToneIqSource.DefaultSerial, 192_000,
+            CancellationToken.None, antenna: settings.Antenna, settings: settings);
+        Assert.True(Tone.AutoGain);
+        Assert.Equal(2, Tone.GainStep);
+        Assert.Equal(1.5, Tone.Ppm);
+        Assert.Equal("Antenna B", Tone.Antenna);
+    }
+
+    [Fact]
+    public async Task AChangeReachesTheRunningReceiverAndItsStatusSaysSo()
+    {
+        await Connect(192_000);
+        var status = await _dsp.UpdateIqSourceAsync(
+            new UsbReceiverSettings { GainStep = 3, AutoGain = true, Antenna = "Antenna B" }, CancellationToken.None);
+        Assert.True(status.Connected);
+        Assert.Equal(ToneIqSource.FamilyName, status.Family);
+        Assert.Equal(ToneIqSource.DefaultSerial, status.Serial);
+        Assert.Equal(3, status.GainStep);
+        Assert.True(status.AutoGain);
+        Assert.Equal("Antenna B", status.Antenna);
+        Assert.Equal(ToneIqSource.AntennaNames, status.Antennas);
+        Assert.False(status.HasIfGain);
+        Assert.False(status.HasZeroIf);
+        Assert.True(Tone.IsRunning);
+        // Unchanged values are left alone.
+        status = await _dsp.UpdateIqSourceAsync(new UsbReceiverSettings { Ppm = -2 }, CancellationToken.None);
+        Assert.Equal(3, status.GainStep);
+        Assert.Equal(-2, status.Ppm);
+    }
+
+    [Fact]
+    public async Task WithNoUsbReceiverThereIsNothingToChange()
+    {
+        Assert.False(_dsp.IqSourceStatus().Connected);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _dsp.UpdateIqSourceAsync(new UsbReceiverSettings { GainStep = 1 }, CancellationToken.None));
+    }
+
+    [Fact]
+    public void TheSMeterTakesTheReceiversGainOff()
+    {
+        // The tone source says 40 dB of gain: a reading 40 dB up at the converter is the same signal at the antenna.
+        Assert.Equal(DspPipelineService.IqSourceMeterReferenceDb - 40,
+            DspPipelineService.IqSourceMeterOffsetDb(new ToneIqSource()));
+    }
+
+    [Fact]
+    public void ReceiverSettingsAreSavedBySerialAndMerged()
+    {
+        using var store = new UsbReceiverSettingsStore(
+            NullLogger<UsbReceiverSettingsStore>.Instance, Path.Combine(_dir, "usb.db"));
+        Assert.Equal(new UsbReceiverSettings(), store.Get("2001068442"));
+        store.Merge("2001068442", new UsbReceiverSettings { Antenna = "Antenna C", GainStep = 4 });
+        store.Merge("2001068442", new UsbReceiverSettings { GainStep = 5, BiasT = false });
+        var saved = store.Get(" 2001068442 ");
+        Assert.Equal("Antenna C", saved.Antenna);
+        Assert.Equal(5, saved.GainStep);
+        Assert.False(saved.BiasT);
+        Assert.Null(saved.Ppm);
+        Assert.Equal(new UsbReceiverSettings(), store.Get("0000000001"));
+    }
+
+    [Fact]
     public async Task TheReceiverStartsOnTheRadiosCentreAndFollowsIt()
     {
         _radio.SetVfo(7_100_000);
