@@ -58,7 +58,14 @@ target_include_directories(rtlsdr PRIVATE "${U}/include" "${LIBUSB_INCLUDE_DIR}"
 set_target_properties(rtlsdr PROPERTIES
     DEFINE_SYMBOL "rtlsdr_EXPORTS"
     C_VISIBILITY_PRESET hidden)
-target_link_libraries(rtlsdr PRIVATE "${LIBUSB_LIBRARY}")
+if(APPLE)
+    # libusb marks its API with default visibility, so a plain static link
+    # would export all of it from librtlsdr.dylib. -load_hidden links the
+    # archive with every symbol hidden; the CI's export check fails otherwise.
+    target_link_options(rtlsdr PRIVATE "LINKER:-load_hidden,${LIBUSB_LIBRARY}")
+else()
+    target_link_libraries(rtlsdr PRIVATE "${LIBUSB_LIBRARY}")
+endif()
 
 if(APPLE)
     # What a static libusb needs on macOS (its libusb-1.0.pc Libs.private).
