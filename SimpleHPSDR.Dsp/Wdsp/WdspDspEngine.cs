@@ -401,7 +401,10 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
         public RxEqualizerSettings? OperatorRxEq;
         // SimpleHPSDR: the operator's ten-point RX EQ (RX1/RX2); wins over OperatorRxEq.
         public RxEqConfig? OperatorRxEqProfile;
-        public bool OperatorApf;
+        // The CW peak filter as last sent to WDSP; null until the first apply,
+        // which also picks the filter type.
+        public ApfSettings? AppliedApf;
+        public readonly object ApfGate = new();
         public bool RxDigitalBypass;
         public bool RxCwNoiseReductionBypass;
         // Zoom level (1..32). Changing it re-calls SetAnalyzer with shifted
@@ -1458,6 +1461,8 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
         ApplySquelchLocked(state);
         if (wasDigitalBypassed != IsRxDigitalBypassed(state))
             ReapplyRxDspGate(state);
+        // The CW peak filter runs in CW only.
+        ApplyAudioPeakFilter(state);
         // Drop up to ~1 s of already-demodulated audio queued with the old mode so
         // the user hears the new sideband immediately after clicking instead of
         // finishing the tail of the wrong one. AudioHead stays put; the read
@@ -1941,17 +1946,66 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
             channelId, cfg.Mode, cfg.Slope, cfg.DecayMs, cfg.HangMs, cfg.HangThreshold, cfg.FixedGainDb);
     }
 
-    public void SetAudioPeakFilter(int channelId, bool enabled)
+    /// <summary>The CW audio peak filter as WDSP takes it: whether it runs, its
+    /// centre and width in Hz and its gain at the centre as a ratio. Built by
+    /// <see cref="From"/> from the operator's settings, the CW pitch and the
+    /// channel's mode; it only runs in CWU and CWL.</summary>
+    internal readonly record struct ApfSettings(bool Run, double CentreHz, double WidthHz, double Gain)
     {
-        if (!_channels.TryGetValue(channelId, out var state)) return;
-        state.OperatorApf = enabled;
-        ApplyAudioPeakFilter(state);
+        public const double MaxTuneHz = 250;
+        public const double MinWidthHz = 10, MaxWidthHz = 300, DefaultWidthHz = 100;
+        public const double MinGainDb = 0, MaxGainDb = 18, DefaultGainDb = 6;
+        // WDSP's bi-quad design holds its centre at 200 Hz or above (iir.c).
+        public const double MinCentreHz = 200, MaxCentreHz = 1500;
+
+        public static ApfSettings From(
+            bool? enabled, double? tuneHz, double? widthHz, double? gainDb, int pitchHz, bool cwMode)
+        {
+            double tune = Finite(tuneHz) is { } t ? Math.Clamp(t, -MaxTuneHz, MaxTuneHz) : 0;
+            double width = Finite(widthHz) is { } w ? Math.Clamp(w, MinWidthHz, MaxWidthHz) : DefaultWidthHz;
+            double db = Finite(gainDb) is { } g ? Math.Clamp(g, MinGainDb, MaxGainDb) : DefaultGainDb;
+            return new(
+                enabled == true && cwMode,
+                Math.Clamp(pitchHz + tune, MinCentreHz, MaxCentreHz),
+                width,
+                Math.Pow(10.0, db / 20.0));
+        }
+
+        private static double? Finite(double? v) => v is { } x && double.IsFinite(x) ? x : null;
     }
 
-    // Thetis radio.cs RXAPFRun uses this per-RXA selector. The native channel
-    // owns its 600 Hz / 100 Hz double-pole filter; no global state.
-    private static void ApplyAudioPeakFilter(ChannelState state) =>
-        NativeMethods.SetRXASPCWRun(state.Id, state.OperatorApf && !IsRxDigitalBypassed(state) ? 1 : 0);
+    // WDSP's bi-quad peak filter (four cascaded stages): no added delay, and a
+    // change of centre, width or gain costs nothing, where the three FIR
+    // choices rebuild their impulse response on every change.
+    private const int ApfTypeBiQuad = 3;
+
+    // The operator's APF settings (they ride in NrConfig), the CW pitch and the
+    // mode, sent to WDSP where they differ from what the channel has. Called
+    // when any of the three changes.
+    private static void ApplyAudioPeakFilter(ChannelState state)
+    {
+        var cfg = state.OperatorNr;
+        bool cw = state.CurrentMode is RxaMode.CWL or RxaMode.CWU && !IsRxDigitalBypassed(state);
+        var apf = ApfSettings.From(
+            cfg?.ApfEnabled, cfg?.ApfTuneHz, cfg?.ApfWidthHz, cfg?.ApfGainDb, CwPitch.Hz, cw);
+        lock (state.ApfGate)
+        {
+            if (state.Stopped || state.IsDisplayOnly) return;
+            var was = state.AppliedApf;
+            if (was is null) NativeMethods.SetRXASPCWSelection(state.Id, ApfTypeBiQuad);
+            if (!apf.Run && was?.Run == true) NativeMethods.SetRXASPCWRun(state.Id, 0);
+            if (apf.CentreHz != was?.CentreHz) NativeMethods.SetRXASPCWFreq(state.Id, apf.CentreHz);
+            if (apf.WidthHz != was?.WidthHz) NativeMethods.SetRXASPCWBandwidth(state.Id, apf.WidthHz);
+            if (apf.Gain != was?.Gain) NativeMethods.SetRXASPCWGain(state.Id, apf.Gain);
+            if (apf.Run && was?.Run != true) NativeMethods.SetRXASPCWRun(state.Id, 1);
+            state.AppliedApf = apf;
+        }
+    }
+
+    public void CwPitchChanged()
+    {
+        foreach (var state in _channels.Values) ApplyAudioPeakFilter(state);
+    }
 
     public void SetReceiveEqualizer(int channelId, bool enabled, int preampDb, int lowDb, int midDb, int highDb)
     {
@@ -2205,6 +2259,7 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
             state.OperatorNr = cfg;
             ApplyNoiseReductionLocked(channelId, cfg, state);
         });
+        ApplyAudioPeakFilter(state);
     }
 
     // `operatorCfg` is what the operator asked for; the digital gate decides

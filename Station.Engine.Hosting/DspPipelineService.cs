@@ -1565,6 +1565,8 @@ public partial class DspPipelineService : BackgroundService,
     // map is not DSP state). Null seed forces the first apply.
     private FmConfig? _appliedFm;
     private NrConfig _appliedNr = new();
+    // The CW pitch the engine's CW peak filters were last centred on.
+    private int _appliedCwPitchHz = CwPitch.Hz;
     // Diversity-combiner latch. Null seed so the first state push always applies
     // (mirrors _appliedNr's change-detect). Global, not per-channel.
     private DiversityConfig? _appliedDiversity;
@@ -6384,6 +6386,11 @@ public partial class DspPipelineService : BackgroundService,
             if (!rxFreeDvMode) engine.SetRxDigitalBypass(channel, false);
             _appliedMode = s.Mode;
             _appliedEngineMode = engineMode;
+        }
+        if (s.CwPitchHz != _appliedCwPitchHz)
+        {
+            engine.CwPitchChanged();
+            _appliedCwPitchHz = s.CwPitchHz;
         }
         if (txReceiver.Mode != _appliedTxMode || txEngineMode != _appliedTxEngineMode)
         {

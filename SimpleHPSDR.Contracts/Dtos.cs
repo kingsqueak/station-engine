@@ -249,7 +249,16 @@ public sealed record NrConfig(
     double? SnbK2 = null,
     int? SnbPreSamples = null,
     int? SnbPostSamples = null,
-    int? SnbBridgeSamples = null);
+    int? SnbBridgeSamples = null,
+    // ---- APF (CW audio peak filter) ----
+    // A narrow peak in the receive audio, after the AGC, that only runs in
+    // CWU and CWL. Its centre is the CW pitch (CwPitch) plus ApfTuneHz, so it
+    // follows the pitch control. Null means off, tune 0, 100 Hz wide and
+    // +6 dB at the centre. The engine clamps (WdspDspEngine.ApfSettings).
+    bool? ApfEnabled = null,
+    double? ApfTuneHz = null,
+    double? ApfWidthHz = null,
+    double? ApfGainDb = null);
 
 // Direct Smart NR diagnostic surface. The Smart NR analyzer still lives in
 // the frontend DSP-scene path; this DTO exposes that live condition together

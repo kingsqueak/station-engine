@@ -117,7 +117,9 @@ public sealed class DspSettingsStore : IDisposable
             Nb2HangMs: e.Nb2HangMs, Nb2BackTauMs: e.Nb2BackTauMs,
             SnbK1: e.SnbK1, SnbK2: e.SnbK2,
             SnbPreSamples: e.SnbPreSamples, SnbPostSamples: e.SnbPostSamples,
-            SnbBridgeSamples: e.SnbBridgeSamples);
+            SnbBridgeSamples: e.SnbBridgeSamples,
+            ApfEnabled: e.ApfEnabled, ApfTuneHz: e.ApfTuneHz,
+            ApfWidthHz: e.ApfWidthHz, ApfGainDb: e.ApfGainDb);
     }
 
     // CFC (Continuous Frequency Compressor) — issue #123. Persisted globally
@@ -821,6 +823,8 @@ public sealed class DspSettingsStore : IDisposable
                 SnbK1 = config.SnbK1, SnbK2 = config.SnbK2,
                 SnbPreSamples = config.SnbPreSamples, SnbPostSamples = config.SnbPostSamples,
                 SnbBridgeSamples = config.SnbBridgeSamples,
+                ApfEnabled = config.ApfEnabled, ApfTuneHz = config.ApfTuneHz,
+                ApfWidthHz = config.ApfWidthHz, ApfGainDb = config.ApfGainDb,
                 UpdatedUtc = DateTime.UtcNow,
             });
         }
@@ -871,6 +875,10 @@ public sealed class DspSettingsStore : IDisposable
             existing.SnbPreSamples = config.SnbPreSamples;
             existing.SnbPostSamples = config.SnbPostSamples;
             existing.SnbBridgeSamples = config.SnbBridgeSamples;
+            existing.ApfEnabled = config.ApfEnabled;
+            existing.ApfTuneHz = config.ApfTuneHz;
+            existing.ApfWidthHz = config.ApfWidthHz;
+            existing.ApfGainDb = config.ApfGainDb;
             existing.UpdatedUtc = DateTime.UtcNow;
             _entries.Update(existing);
         }
@@ -1186,6 +1194,11 @@ public sealed class DspSettingsEntry
     public int? SnbPreSamples { get; set; }
     public int? SnbPostSamples { get; set; }
     public int? SnbBridgeSamples { get; set; }
+    // CW audio peak filter. Null means off / the engine's values.
+    public bool? ApfEnabled { get; set; }
+    public double? ApfTuneHz { get; set; }
+    public double? ApfWidthHz { get; set; }
+    public double? ApfGainDb { get; set; }
     // CFC (Continuous Frequency Compressor) — issue #123. Master flags are
     // nullable so legacy rows (pre-CFC) load with CfcEnabled=null and
     // GetCfc() returns null → operator gets CfcConfig.Default. Per-band

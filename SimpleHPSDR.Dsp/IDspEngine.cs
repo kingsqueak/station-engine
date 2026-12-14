@@ -175,8 +175,9 @@ public interface IDspEngine : IDisposable
     /// operator's squelch. No-op on Synthetic.</summary>
     void SetSquelch(int channelId, SquelchConfig cfg);
 
-    /// <summary>Enable the channel-local CW audio peak filter.</summary>
-    void SetAudioPeakFilter(int channelId, bool enabled) { }
+    /// <summary>The CW pitch (CwPitch.Hz) changed: re-centre every channel's CW
+    /// audio peak filter, whose settings arrive with <see cref="SetNoiseReduction"/>.</summary>
+    void CwPitchChanged() { }
 
     /// <summary>Apply a channel-local three-band receive equalizer, with gains in dB.</summary>
     void SetReceiveEqualizer(int channelId, bool enabled, int preampDb, int lowDb, int midDb, int highDb) { }

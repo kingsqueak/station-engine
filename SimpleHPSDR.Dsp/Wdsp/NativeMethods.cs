@@ -55,6 +55,18 @@ internal static partial class NativeMethods
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void SetRXASPCWRun(int channel, int run);
 
+    // The rest of the CW peak filter (apfshadow.c). Selection picks which of
+    // WDSP's four filters the others drive: 0 double-pole, 1 matched,
+    // 2 Gaussian (all FIR, rebuilt on every change), 3 bi-quad (IIR).
+    [LibraryImport(LibraryName)] [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void SetRXASPCWSelection(int channel, int selection);
+    [LibraryImport(LibraryName)] [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void SetRXASPCWFreq(int channel, double centerHz);
+    [LibraryImport(LibraryName)] [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void SetRXASPCWBandwidth(int channel, double bandwidthHz);
+    [LibraryImport(LibraryName)] [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void SetRXASPCWGain(int channel, double gain);
+
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void OpenChannel(
