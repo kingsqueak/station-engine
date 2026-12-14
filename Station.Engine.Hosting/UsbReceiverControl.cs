@@ -142,7 +142,7 @@ internal static class UsbReceiverControl
 
     internal static string RtlNote(RtlSourceBase rtl) => rtl.HfPath switch
     {
-        RtlHfPath.DirectSampling => "HF by direct sampling (Q branch): no gain control. Auto turns on the RTL's own AGC.",
+        RtlHfPath.DirectSampling => "HF by direct sampling (Q branch): no gain control.",
         RtlHfPath.Upconverter => $"HF through the dongle's upconverter, {rtl.TunerChip} tuner",
         _ => rtl.TunerChip.Length > 0 ? $"{rtl.TunerChip} tuner" : "",
     };

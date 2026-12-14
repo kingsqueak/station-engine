@@ -46,6 +46,15 @@ public abstract class RtlSourceBase : IIqSource
     public const double GainSetPointDbfs = -25;
     /// <summary>A reading with more than this share of samples at the converter's rails is an overload.</summary>
     public const double ClipShare = 1e-4;
+    /// <summary>After an overload the automatic gain stays at or below the gain it was cut to for this long:
+    /// a band whose bursts clip while its average is low would otherwise be turned up into the next burst.</summary>
+    public static readonly TimeSpan ClipHold = TimeSpan.FromSeconds(30);
+
+    /// <summary>S-meter trims (<see cref="IIqSource.MeterTrimDb"/>). Direct sampling: a NESDR SMArt v5 on an
+    /// 80 m antenna read about 40 dB over a TS-590SG with the RTL2832's AGC on (Chris, 2026-12-14); the AGC
+    /// was adding about 6 dB then (iq-bench, the same minutes), and it is no longer used. Through the tuner:
+    /// not measured; from an R820T's noise figure and where its noise sits at the most gain, about 31 dB.</summary>
+    public const double DirectMeterTrimDb = -34, TunerMeterTrimDb = -31;
 
     // librtlsdr's tables (tenths of a dB, lowest first), for a server that sends only how many there are.
     internal static readonly int[] R82xxGains =
@@ -91,6 +100,10 @@ public abstract class RtlSourceBase : IIqSource
     private double _ppm;
     // Read by the S-meter on the DSP thread: never behind the lock, which a restart holds for seconds.
     private double _gainDbNow;
+    private double _meterTrimNow = TunerMeterTrimDb;
+    // The step an overload cut the gain to, and until when the loop may not use more gain than that.
+    private int _clipStep;
+    private long _clipHoldUntilTicks;
 
     // The stream's thread.
     private IqDecimator _decimator = new(1);
@@ -219,7 +232,7 @@ public abstract class RtlSourceBase : IIqSource
             _decimator = new IqDecimator(HardwareRateHz / sampleRateHz);
             _oddByte = -1;
             ResetStats();
-            _trim.Reset();
+            ForgetLevel();
             _center = Clamp(centerHz);
             _tuneFailed = false;
             DeviceSetSampleRate(HardwareRateHz);
@@ -288,7 +301,7 @@ public abstract class RtlSourceBase : IIqSource
                     DeviceSetDirectSampling(direct ? 2 : 0);
                     _directNow = direct;
                     // A tuner brought back from direct sampling is re-initialised: its gain with it.
-                    _trim.Reset();
+                    ForgetLevel();
                     ApplyGainLocked();
                 }
                 DeviceSetCenter((uint)hz);
@@ -362,7 +375,7 @@ public abstract class RtlSourceBase : IIqSource
                 if (_autoGain == value) return;
                 _autoGain = value;
                 if (!value) _activeStep = _gainStep;
-                _trim.Reset();
+                ForgetLevel();
                 if (_running) Try(ApplyGainLocked, "gain");
             }
         }
@@ -379,7 +392,7 @@ public abstract class RtlSourceBase : IIqSource
                 int step = Math.Clamp(value, 0, Math.Max(0, _gains.Length - 1));
                 _gainStep = step;
                 if (!_autoGain || _activeStep < step) _activeStep = step;
-                _trim.Reset();
+                ForgetLevel();
                 if (_running) Try(ApplyGainLocked, "gain");
             }
         }
@@ -390,6 +403,7 @@ public abstract class RtlSourceBase : IIqSource
     public int MostGainSteps { get { lock (_ctl) return _gains.Length - 1; } }
     public int ActiveGainStep { get { lock (_ctl) return _activeStep; } }
     public double GainDb => Volatile.Read(ref _gainDbNow);
+    public double MeterTrimDb => Volatile.Read(ref _meterTrimNow);
     public bool Overloaded => _overloaded;
     public long OverloadCount => Interlocked.Read(ref _overloads);
 
@@ -407,7 +421,7 @@ public abstract class RtlSourceBase : IIqSource
                 if (!value)
                 {
                     // What is still queued was received during the over: not counted.
-                    _trim.Reset();
+                    ForgetLevel();
                     Volatile.Write(ref _statsFromTicks, Stopwatch.GetTimestamp() + (long)(GainSettle.TotalSeconds * Stopwatch.Frequency));
                     ResetStats();
                 }
@@ -418,18 +432,17 @@ public abstract class RtlSourceBase : IIqSource
     // Step 0 is the most gain: the last entry of the table.
     private double StepDb(int step) => _gains[Math.Clamp(_gains.Length - 1 - step, 0, _gains.Length - 1)] / 10.0;
 
-    // Under _ctl. While direct sampling there is no tuner gain: automatic gain there is the RTL2832's
-    // digital AGC, which lifts weak HF signals off the bottom of the 8-bit output.
+    // Under _ctl. While direct sampling there is no tuner gain, and nothing automatic. The RTL2832's digital
+    // AGC was used there at first: on an 80 m antenna it held the samples at -9 dBFS with both rails hit
+    // (-15 dBFS and no clipping without it), its gain moved with the band and could not be known for the
+    // S-meter (NESDR SMArt v5, 2026-12-14). It is always off.
     private void ApplyGainLocked()
     {
         Volatile.Write(ref _gainDbNow, _directNow ? 0 : StepDb(_activeStep));
+        Volatile.Write(ref _meterTrimNow, _directNow ? DirectMeterTrimDb : TunerMeterTrimDb);
         Volatile.Write(ref _statsFromTicks, Stopwatch.GetTimestamp() + (long)(GainSettle.TotalSeconds * Stopwatch.Frequency));
-        if (_directNow)
-        {
-            DeviceSetRtlAgc(_autoGain);
-            return;
-        }
         DeviceSetRtlAgc(false);
+        if (_directNow) return;
         DeviceSetTunerGain(_gains[Math.Clamp(_gains.Length - 1 - _activeStep, 0, _gains.Length - 1)]);
     }
 
@@ -575,20 +588,35 @@ public abstract class RtlSourceBase : IIqSource
     }
 
     // Under _ctl. An overload takes about 6 dB off at once; otherwise the level is trimmed towards the set
-    // point as the SDRplay IF gain is (IfGainTrim: the median of the last seconds, not each burst).
+    // point as the SDRplay IF gain is (IfGainTrim: the median of the last seconds, not each burst). After an
+    // overload the trim starts again slowly (no quick readings: they would put the gain straight back) and
+    // may not go above the cut gain for ClipHold.
     private int NextStep(int active, int floor, bool clipped, double dbfs)
     {
         int last = _gains.Length - 1;
         double most = _gains[last] / 10.0;
+        long now = Stopwatch.GetTimestamp();
         if (clipped)
         {
-            _trim.Reset();
-            return StepFor(StepDb(active) - 6, floor, last, roundDown: true);
+            _trim.Reset(quick: false);
+            int cut = StepFor(StepDb(active) - 6, floor, last, roundDown: true);
+            _clipStep = cut;
+            _clipHoldUntilTicks = now + (long)(ClipHold.TotalSeconds * Stopwatch.Frequency);
+            return cut;
         }
+        if (now < _clipHoldUntilTicks) floor = Math.Max(floor, _clipStep);
         int gr = (int)Math.Round(most - StepDb(active));
         int next = _trim.Next(gr, dbfs);
         if (next == gr) return active;
         return StepFor(most - next, floor, last, roundDown: next > gr);
+    }
+
+    // Under _ctl. What reaches the converter has changed (the band, the path, the operator's step): an
+    // earlier overload says nothing about it.
+    private void ForgetLevel()
+    {
+        _trim.Reset();
+        _clipHoldUntilTicks = 0;
     }
 
     // The step for a target gain: turning down, the most gain at or below the target; turning up, the least

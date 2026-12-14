@@ -76,6 +76,11 @@ public sealed unsafe class RtlSdrSource : RtlSourceBase
     {
         if (IsBlogV4(manufacturer, product)) return product == "Blog V4L" ? "RTL-SDR Blog V4 Lite" : "RTL-SDR Blog V4";
         if (manufacturer.Equals("RTLSDRBlog", StringComparison.OrdinalIgnoreCase) && product.Length > 0) return "RTL-SDR " + product;
+        // librtlsdr names a dongle by its USB ids, and many makers keep Realtek's: "Generic RTL2832U OEM".
+        // The maker's own strings say more ("Nooelec NESDR SMArt v5"), unless they are Realtek's too.
+        if (deviceName.StartsWith("Generic", StringComparison.OrdinalIgnoreCase) && manufacturer.Length > 0 && product.Length > 0
+            && !manufacturer.Equals("Realtek", StringComparison.OrdinalIgnoreCase))
+            return $"{manufacturer} {product}";
         if (deviceName.Length > 0) return deviceName;
         return product.Length > 0 ? product : "RTL-SDR";
     }

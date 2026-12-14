@@ -51,10 +51,11 @@ public sealed class IfGainTrim
     }
 
     /// <summary>Forget the level: what reaches the radio has changed (the band, the antenna, an LNA step).</summary>
-    public void Reset()
+    /// <param name="quick">False after an overload: the next change waits for the median, as any other.</param>
+    public void Reset(bool quick = true)
     {
         _at = _count = 0;
-        _quick = QuickReadings;
+        _quick = quick ? QuickReadings : 0;
         _sinceChange = 0;
         _strong = 0;
     }

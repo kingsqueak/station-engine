@@ -90,6 +90,9 @@ public interface IIqSource : IDisposable
     int ActiveGainStep { get; }
     /// <summary>Total gain ahead of the samples, in dB, for turning sample levels into signal levels.</summary>
     double GainDb { get; }
+    /// <summary>Added to the S-meter's reference level for this receiver, in dB: what its samples read
+    /// against the SDRplay scale the reference was set on, with <see cref="GainDb"/> already taken off.</summary>
+    double MeterTrimDb => 0;
     bool Overloaded { get; }
     /// <summary>How many overloads the radio has reported since this source was made, so that one too short
     /// to be seen in <see cref="Overloaded"/> between two looks is not missed.</summary>

@@ -497,9 +497,11 @@ public partial class DspPipelineService
     // or either automatic loop moving it, leaves the reading where it was. The reference level is the same
     // for every SDRplay model in its own units (dB from the antenna to the converter): +10 dB brought an
     // RSPdx into line with a TS-590SG's S-meter on the same signal (Chris, 2026-12-13; 0 read about 10 dB
-    // low). The operator's S-meter trim covers what is left.
+    // low). A receiver whose samples sit elsewhere against full scale (an RTL-SDR's 8-bit converter)
+    // says by how much in MeterTrimDb. The operator's S-meter trim covers what is left.
     internal const double IqSourceMeterReferenceDb = 10.0;
-    internal static double IqSourceMeterOffsetDb(IIqSource source) => IqSourceMeterReferenceDb - source.GainDb;
+    internal static double IqSourceMeterOffsetDb(IIqSource source) =>
+        IqSourceMeterReferenceDb + source.MeterTrimDb - source.GainDb;
 
     // ---- disconnect -------------------------------------------------------------------------
 

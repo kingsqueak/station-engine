@@ -127,6 +127,8 @@ public class RtlRulesTests
     [InlineData("RTLSDRBlog", "Blog V4 Pro", false, "RTL-SDR Blog V4 Pro")]
     [InlineData("rtlsdrblog", "blog v4", false, "RTL-SDR blog v4")]
     [InlineData("Realtek", "RTL2838UHIDIR", false, "Generic RTL2832U OEM")]
+    // A maker that keeps Realtek's USB ids is named by its own strings.
+    [InlineData("Nooelec", "NESDR SMArt v5", false, "Nooelec NESDR SMArt v5")]
     public void ABlogV4IsToldByItsUsbStrings(string manufacturer, string product, bool v4, string model)
     {
         Assert.Equal(v4, RtlSdrSource.IsBlogV4(manufacturer, product));
@@ -352,6 +354,49 @@ public sealed class RtlTcpSourceTests : IDisposable
         Assert.True(src.OverloadCount > 0);
         Assert.True(src.ActiveGainStep > 0);
         Assert.Equal(0, src.GainStep);                // the operator's setting is not changed
+    }
+
+    [Fact]
+    public void AfterAnOverloadTheGainIsNotPutStraightBack()
+    {
+        var server = Server();
+        var src = Source(server);
+        src.AutoGain = true;
+        src.GainStep = 0;
+        src.Start(192_000, 50_000_000);
+        Assert.True(WaitFor(() => server.GainTenths == 496));
+        server.Clip = true;
+        Assert.True(WaitFor(() => server.GainTenths <= 434, 4000), $"gain {server.GainTenths}");
+        server.Clip = false;
+        Thread.Sleep(1500);                          // what was queued while clipping has been acted on
+        int cut = server.GainTenths;
+        // The band is quiet again (-45 dBFS, far under the set point): the trim alone would turn it up
+        // within its three seconds. The overload holds it for ClipHold.
+        Thread.Sleep(5000);
+        Assert.True(server.GainTenths <= cut, $"gain {server.GainTenths} after a cut to {cut}");
+        // The operator's own step forgets the overload.
+        src.GainStep = 1;
+        src.GainStep = 0;
+        Assert.True(WaitFor(() => server.GainTenths > cut, 6000), $"gain {server.GainTenths}");
+    }
+
+    [Fact]
+    public void DirectSamplingNeverUsesTheRtlAgcAndHasItsOwnMeterTrim()
+    {
+        var server = Server();
+        var src = Source(server);
+        src.AutoGain = true;
+        src.Start(384_000, 3_900_000);
+        Assert.True(WaitFor(() => server.DirectSampling == 2 && server.Frequency == 3_900_000));
+        Assert.Equal(RtlSourceBase.DirectMeterTrimDb, src.MeterTrimDb);
+        src.AutoGain = false;
+        src.AutoGain = true;
+        Thread.Sleep(300);
+        // 0x08 is rtl_tcp's "set AGC mode": only ever sent as off.
+        Assert.DoesNotContain(server.Commands, c => c.Code == 0x08 && c.Arg != 0);
+        src.Tune(50_000_000);
+        Assert.True(WaitFor(() => server.DirectSampling == 0));
+        Assert.Equal(RtlSourceBase.TunerMeterTrimDb, src.MeterTrimDb);
     }
 
     [Fact]
