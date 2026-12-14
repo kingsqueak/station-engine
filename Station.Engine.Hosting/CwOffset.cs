@@ -21,7 +21,10 @@ namespace SimpleHPSDR.Server;
 // 600 Hz off the signal to hear it.
 internal static class CwOffset
 {
-    public const int CwPitchHz = CwDefaults.PitchHz;
+    // The operator's pitch (CwPitch, from the CW settings' sidetone pitch).
+    // It was a 600 Hz constant; a sidetone set to anything else then put a
+    // zero-beat station off frequency by the difference.
+    public static int CwPitchHz => CwPitch.Hz;
 
     // Effective hardware LO for the supplied dial frequency. Non-CW modes
     // pass through unchanged so SSB / AM / FM / DIG behaviour is bit-for-bit

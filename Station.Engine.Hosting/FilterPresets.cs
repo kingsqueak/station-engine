@@ -18,13 +18,11 @@ using SimpleHPSDR.Contracts;
 namespace SimpleHPSDR.Server;
 
 // Thetis default filter preset tables from console.cs:5182–5585
-// InitFilterPresets. Numbers are signed Hz VFO-relative. CW uses
-// default cw_pitch=600 Hz. DIGL/DIGU use default offset=0.
+// InitFilterPresets. Numbers are signed Hz VFO-relative. CW follows
+// the operator's pitch (600 Hz by default). DIGL/DIGU use default offset=0.
 // Reference: docs/proposals/research/thetis-filter-ux.md §2.
 public static class FilterPresets
 {
-    private const int CwPitch = 600;
-
     private static readonly FilterPresetEntry[] Lsb =
     [
         new("F1",   "5.0k", -5100, -100,  false),
@@ -57,39 +55,52 @@ public static class FilterPresets
         new("VAR2", "Var 2",  100, 2800, true),
     ];
 
-    private static readonly FilterPresetEntry[] Cwl =
+    // CW tables are built around the operator's pitch (CwPitch), so the
+    // presets stay centred on the tone a signal on the dial comes out at.
+    // Widths are Thetis's (console.cs InitFilterPresets); at its default
+    // 600 Hz pitch the edges are the same numbers. A low edge stops at 0: a
+    // wide filter at a low pitch is cut off there instead of wrapping.
+    private static readonly (string Slot, string Label, int Half, bool IsVar)[] CwWidths =
     [
-        // low = -cw_pitch - half, high = -cw_pitch + half
-        new("F1",   "1.0k", -(CwPitch + 500), -(CwPitch - 500), false),
-        new("F2",   "800",  -(CwPitch + 400), -(CwPitch - 400), false),
-        new("F3",   "600",  -(CwPitch + 300), -(CwPitch - 300), false),
-        new("F4",   "500",  -(CwPitch + 250), -(CwPitch - 250), false),
-        new("F5",   "400",  -(CwPitch + 200), -(CwPitch - 200), false),
-        new("F6",   "250",  -(CwPitch + 125), -(CwPitch - 125), false),
-        new("F7",   "150",  -(CwPitch +  75), -(CwPitch -  75), false),
-        new("F8",   "100",  -(CwPitch +  50), -(CwPitch -  50), false),
-        new("F9",   "50",   -(CwPitch +  25), -(CwPitch -  25), false),
-        new("F10",  "25",   -(CwPitch +  13), -(CwPitch -  13), false),
-        new("VAR1", "Var 1", -(CwPitch + 250), -(CwPitch - 250), true),
-        new("VAR2", "Var 2", -(CwPitch + 250), -(CwPitch - 250), true),
+        ("F1",   "1.0k", 500, false),
+        ("F2",   "800",  400, false),
+        ("F3",   "600",  300, false),
+        ("F4",   "500",  250, false),
+        ("F5",   "400",  200, false),
+        ("F6",   "250",  125, false),
+        ("F7",   "150",   75, false),
+        ("F8",   "100",   50, false),
+        ("F9",   "50",    25, false),
+        ("F10",  "25",    13, false),
+        ("VAR1", "Var 1", 250, true),
+        ("VAR2", "Var 2", 250, true),
     ];
 
-    private static readonly FilterPresetEntry[] Cwu =
-    [
-        // low = cw_pitch - half, high = cw_pitch + half
-        new("F1",   "1.0k", CwPitch - 500, CwPitch + 500, false),
-        new("F2",   "800",  CwPitch - 400, CwPitch + 400, false),
-        new("F3",   "600",  CwPitch - 300, CwPitch + 300, false),
-        new("F4",   "500",  CwPitch - 250, CwPitch + 250, false),
-        new("F5",   "400",  CwPitch - 200, CwPitch + 200, false),
-        new("F6",   "250",  CwPitch - 125, CwPitch + 125, false),
-        new("F7",   "150",  CwPitch -  75, CwPitch +  75, false),
-        new("F8",   "100",  CwPitch -  50, CwPitch +  50, false),
-        new("F9",   "50",   CwPitch -  25, CwPitch +  25, false),
-        new("F10",  "25",   CwPitch -  13, CwPitch +  13, false),
-        new("VAR1", "Var 1", CwPitch - 250, CwPitch + 250, true),
-        new("VAR2", "Var 2", CwPitch - 250, CwPitch + 250, true),
-    ];
+    private sealed record CwTables(int PitchHz, FilterPresetEntry[] Cwu, FilterPresetEntry[] Cwl);
+    private static volatile CwTables _cwTables = BuildCwTables(CwDefaults.PitchHz);
+
+    private static CwTables BuildCwTables(int pitchHz)
+    {
+        var cwu = new FilterPresetEntry[CwWidths.Length];
+        var cwl = new FilterPresetEntry[CwWidths.Length];
+        for (int i = 0; i < CwWidths.Length; i++)
+        {
+            var (slot, label, half, isVar) = CwWidths[i];
+            int lo = Math.Max(0, pitchHz - half);
+            int hi = pitchHz + half;
+            cwu[i] = new(slot, label, lo, hi, isVar);
+            cwl[i] = new(slot, label, -hi, -lo, isVar);
+        }
+        return new(pitchHz, cwu, cwl);
+    }
+
+    private static CwTables CwTablesNow()
+    {
+        int pitch = CwPitch.Hz;
+        var t = _cwTables;
+        if (t.PitchHz != pitch) _cwTables = t = BuildCwTables(pitch);
+        return t;
+    }
 
     private static readonly FilterPresetEntry[] Am =
     [
@@ -174,8 +185,8 @@ public static class FilterPresets
     {
         RxMode.LSB  => Lsb,
         RxMode.USB  => Usb,
-        RxMode.CWL  => Cwl,
-        RxMode.CWU  => Cwu,
+        RxMode.CWL  => CwTablesNow().Cwl,
+        RxMode.CWU  => CwTablesNow().Cwu,
         RxMode.AM   => Am,
         RxMode.SAM  => Sam,
         RxMode.DSB  => Dsb,

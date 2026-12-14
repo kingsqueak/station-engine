@@ -702,6 +702,13 @@ public sealed partial class RadioService : IDisposable
         // before they touch the panel — otherwise a paddle op who saved
         // iambic would key as straight (default) on first connect. See
         // zeus-bks.
+        // The CW pitch is the sidetone pitch. Set it before the state below is
+        // built: the LO and the CW filters are derived from it. Stored CW
+        // filters are at the 600 Hz reference (CwPitchFilters).
+        CwPitch.Set(cwSettingsStore?.Get().SidetoneHz ?? CwDefaults.PitchHz);
+        _cwFilter = CwFamilyFromReference(_cwFilter.LoAbs, _cwFilter.HiAbs);
+        _cwFilterB = CwFamilyFromReference(_cwFilterB.LoAbs, _cwFilterB.HiAbs);
+        _cwTxFilter = CwFamilyFromReference(_cwTxFilter.LoAbs, _cwTxFilter.HiAbs);
         if (cwSettingsStore is not null)
         {
             var cw = cwSettingsStore.Get();
@@ -876,11 +883,11 @@ public sealed partial class RadioService : IDisposable
             _digFilterB = _digFilter;
             _amFilter = new(rsSnap.AmFilterLoAbs, rsSnap.AmFilterHiAbs);
             _fmFilter = new(rsSnap.FmFilterLoAbs, rsSnap.FmFilterHiAbs);
-            _cwFilter = new(rsSnap.CwFilterLoAbs, rsSnap.CwFilterHiAbs);
+            _cwFilter = CwFamilyFromReference(rsSnap.CwFilterLoAbs, rsSnap.CwFilterHiAbs);
             _ssbTxFilter = new(rsSnap.SsbTxFilterLoAbs, rsSnap.SsbTxFilterHiAbs);
             _amTxFilter = new(rsSnap.AmTxFilterLoAbs, rsSnap.AmTxFilterHiAbs);
             _fmTxFilter = new(rsSnap.FmTxFilterLoAbs, rsSnap.FmTxFilterHiAbs);
-            _cwTxFilter = new(rsSnap.CwTxFilterLoAbs, rsSnap.CwTxFilterHiAbs);
+            _cwTxFilter = CwFamilyFromReference(rsSnap.CwTxFilterLoAbs, rsSnap.CwTxFilterHiAbs);
             _preampOn = rsSnap.PreampOn;
             _notches = rsSnap.Notches
                 .Select(n => new NotchDto(n.CenterHz, n.WidthHz, n.Active, NormalizeNotchSource(n.Source)))
@@ -956,13 +963,23 @@ public sealed partial class RadioService : IDisposable
         if (rsSnap?.Mode is RxMode.AM or RxMode.SAM && _ssbTxFilter.HiAbs > _ssbTxFilter.LoAbs)
             (hydTxLow, hydTxHigh) = SignedFilterForMode(rsSnap.Mode, _ssbTxFilter.LoAbs, _ssbTxFilter.HiAbs);
 
+        // Stored CW edges are at the 600 Hz reference pitch; bring them to the
+        // operator's pitch. Other modes pass through.
+        RxMode hydMode = rsSnap?.Mode ?? RxMode.USB;
+        int hydPitch = CwPitch.Hz;
+        var (hydFilterLow, hydFilterHigh) = CwPitchFilters.FromReference(
+            hydMode, rsSnap?.FilterLowHz ?? 100, rsSnap?.FilterHighHz ?? 2850, hydPitch);
+        (hydFilterLowB, hydFilterHighB) = CwPitchFilters.FromReference(
+            hydModeB, hydFilterLowB, hydFilterHighB, hydPitch);
+        (hydTxLow, hydTxHigh) = CwPitchFilters.FromReference(hydMode, hydTxLow, hydTxHigh, hydPitch);
+
         _state = new(
             Status: ConnectionStatus.Disconnected,
             Endpoint: null,
             VfoHz: rsSnap?.VfoHz ?? 14_200_000,
-            Mode: rsSnap?.Mode ?? RxMode.USB,
-            FilterLowHz: rsSnap?.FilterLowHz ?? 100,
-            FilterHighHz: rsSnap?.FilterHighHz ?? 2850,
+            Mode: hydMode,
+            FilterLowHz: hydFilterLow,
+            FilterHighHz: hydFilterHigh,
             SampleRate: 192_000,    // set at connect time; not in global snapshot
             // Thetis / WDSP AGC_MEDIUM baseline. This gives the RX AGC enough
             // headroom to normalize weak post-demod audio immediately after a
@@ -4303,6 +4320,9 @@ public sealed partial class RadioService : IDisposable
             {
                 var normalized = NormalizeLegacyDigitalFilter(
                     mode, stored.LowHz, stored.HighHz);
+                // CW overrides are stored at the 600 Hz reference pitch.
+                normalized = CwPitchFilters.FromReference(
+                    mode, normalized.low, normalized.high, CwPitch.Hz);
                 lowHz = normalized.low;
                 highHz = normalized.high;
             }
@@ -4340,9 +4360,13 @@ public sealed partial class RadioService : IDisposable
         {
             (currentLowHz, currentHighHz) = NormalizeLegacyDigitalFilter(
                 mode, stored.LowHz, stored.HighHz);
+            (currentLowHz, currentHighHz) = CwPitchFilters.FromReference(
+                mode, currentLowHz, currentHighHz, CwPitch.Hz);
         }
 
         bool updateWidth = loHz != currentLowHz || hiHz != currentHighHz;
+        // To disk at the 600 Hz reference pitch, like every stored CW filter.
+        (loHz, hiHz) = CwPitchFilters.ToReference(mode, loHz, hiHz, CwPitch.Hz);
         if (updateWidth && updateLabel)
         {
             _filterPresetStore?.UpsertSlotOverride(
@@ -5505,6 +5529,9 @@ public sealed partial class RadioService : IDisposable
         Volatile.Write(ref _cwKeyerWpm, wpm);
         Volatile.Write(ref _cwKeyerMode, (int)mode);
         lock (_sync) { _cwSidetoneHz = sidetoneHz; _cwSidetoneGainDb = sidetoneGainDb; }
+        // The sidetone pitch is the CW pitch: the receive offset, the CW
+        // filters and the tune tone follow it.
+        SetCwPitch(sidetoneHz);
         Volatile.Write(ref _cwBreakIn, breakIn ? 1 : 0);
         Volatile.Write(ref _cwHangMs, hangMs);
         Volatile.Write(ref _cwWeight, weight);
@@ -5513,6 +5540,81 @@ public sealed partial class RadioService : IDisposable
         ActiveClient?.SetCwSidetone(HardwareSidetoneLevel(sidetoneGainDb), sidetoneHz);
         PushCwKeyerEnabledToP1();
         PushCwToP2();
+    }
+
+    private static FamilyFilter CwFamilyFromReference(int loAbs, int hiAbs)
+    {
+        var (lo, hi) = CwPitchFilters.AbsFromReference(loAbs, hiAbs, CwPitch.Hz);
+        return new(lo, hi);
+    }
+
+    /// <summary>
+    /// Change the CW pitch. The dial doesn't move: it reads the carrier. What
+    /// moves is everything that puts a signal on the dial at the pitch: each
+    /// CW receiver's LO, and the CW filters (live and remembered), which stay
+    /// centred on the new tone. A CTUN-frozen LO stays put; the WDSP shift is
+    /// derived from the pitch and follows on the state change.
+    /// </summary>
+    internal StateDto SetCwPitch(int pitchHz)
+    {
+        pitchHz = CwPitch.Clamp(pitchHz);
+        long newRadioLoHz = 0;
+        bool loMoved = false;
+        int oldPitch = 0;
+        Mutate(s =>
+        {
+            oldPitch = CwPitch.Hz;
+            int delta = pitchHz - oldPitch;
+            if (delta == 0 && s.CwPitchHz == pitchHz) return null;
+            CwPitch.Set(pitchHz);
+
+            static FamilyFilter Moved(FamilyFilter f, int by)
+            {
+                var (lo, hi) = CwPitchFilters.ShiftAbs(f.LoAbs, f.HiAbs, by);
+                return new(lo, hi);
+            }
+            _cwFilter = Moved(_cwFilter, delta);
+            _cwFilterB = Moved(_cwFilterB, delta);
+            _cwTxFilter = Moved(_cwTxFilter, delta);
+            foreach (var e in _extraReceivers)
+            {
+                if (e is null) continue;   // slots 0 and 1 are RX1/RX2, held in the state
+                (e.FilterLowHz, e.FilterHighHz) = CwPitchFilters.Shift(
+                    e.Mode, e.FilterLowHz, e.FilterHighHz, delta);
+            }
+
+            var next = s with { CwPitchHz = pitchHz };
+            if (IsCwMode(s.Mode))
+            {
+                var (lo, hi) = CwPitchFilters.Shift(s.Mode, s.FilterLowHz, s.FilterHighHz, delta);
+                var (txLo, txHi) = CwPitchFilters.Shift(s.Mode, s.TxFilterLowHz, s.TxFilterHighHz, delta);
+                next = next with
+                {
+                    FilterLowHz = lo, FilterHighHz = hi,
+                    TxFilterLowHz = txLo, TxFilterHighHz = txHi,
+                };
+                if (!s.CtunEnabled)
+                {
+                    // Move the LO by what the effective LO moved, so a pan or
+                    // dial-position offset it carries is kept.
+                    newRadioLoHz = s.RadioLoHz + (s.Mode == RxMode.CWU ? -delta : +delta);
+                    loMoved = newRadioLoHz != s.RadioLoHz;
+                    next = next with { RadioLoHz = newRadioLoHz };
+                }
+            }
+            var rx2 = s.Rx2();
+            if (IsCwMode(rx2.Mode))
+            {
+                var (lo, hi) = CwPitchFilters.Shift(rx2.Mode, rx2.FilterLowHz, rx2.FilterHighHz, delta);
+                next = WithRx2(next, r => r with { FilterLowHz = lo, FilterHighHz = hi });
+            }
+            return next;
+        }, out bool applied);
+        if (!applied) return Snapshot();
+        if (loMoved) PushPrimaryRadioFrequency(newRadioLoHz);
+        _log.LogInformation("radio.setCwPitch hz={Hz} was={Was}", pitchHz, oldPitch);
+        FlushStateCoalesced();
+        return Snapshot();
     }
 
     // Map the operator's host sidetone gain (dBFS, -60..0) to the legacy P1
@@ -8172,8 +8274,10 @@ public sealed partial class RadioService : IDisposable
         FamilyFilter ssb, dig, am, fm, cw, ssbTx, amTx, fmTx, cwTx;
         List<NotchDto> notches;
         int[] physicalBaselines;
+        int cwPitch;
         lock (_sync)
         {
+            cwPitch = CwPitch.Hz;
             snap = _state;
             adcProtection = _adcProtection;
             ssb = _ssbFilter; dig = _digFilter; am = _amFilter; fm = _fmFilter; cw = _cwFilter;
@@ -8184,16 +8288,27 @@ public sealed partial class RadioService : IDisposable
 
         var rx2Snap = snap.Rx2();
         var rxLeveler = snap.RxLeveler ?? new RxLevelerConfig();
+        // CW edges go to disk at the 600 Hz reference pitch (CwPitchFilters).
+        var (storeLow, storeHigh) = CwPitchFilters.ToReference(
+            snap.Mode, snap.FilterLowHz, snap.FilterHighHz, cwPitch);
+        var (storeTxLow, storeTxHigh) = CwPitchFilters.ToReference(
+            snap.Mode, snap.TxFilterLowHz, snap.TxFilterHighHz, cwPitch);
+        var (storeLowB, storeHighB) = CwPitchFilters.ToReference(
+            rx2Snap.Mode, rx2Snap.FilterLowHz, rx2Snap.FilterHighHz, cwPitch);
+        var (cwLoRef, cwHiRef) = CwPitchFilters.AbsToReference(cw.LoAbs, cw.HiAbs, cwPitch);
+        cw = new(cwLoRef, cwHiRef);
+        (cwLoRef, cwHiRef) = CwPitchFilters.AbsToReference(cwTx.LoAbs, cwTx.HiAbs, cwPitch);
+        cwTx = new(cwLoRef, cwHiRef);
         try
         {
             _radioStateStore.Save(new RadioStateEntry
             {
                 VfoHz = snap.VfoHz,
                 Mode = snap.Mode,
-                FilterLowHz = snap.FilterLowHz,
-                FilterHighHz = snap.FilterHighHz,
-                TxFilterLowHz = snap.TxFilterLowHz,
-                TxFilterHighHz = snap.TxFilterHighHz,
+                FilterLowHz = storeLow,
+                FilterHighHz = storeHigh,
+                TxFilterLowHz = storeTxLow,
+                TxFilterHighHz = storeTxHigh,
                 FilterPresetName = snap.FilterPresetName,
                 AutoAttEnabled = snap.AutoAttEnabled,
                 AdcProtectionAttackMs = adcProtection.AttackMs,
@@ -8252,8 +8367,8 @@ public sealed partial class RadioService : IDisposable
                 Rx2Enabled = snap.Rx2Enabled,
                 VfoBHz = rx2Snap.VfoHz,
                 ModeB = rx2Snap.Mode,
-                FilterLowHzB = rx2Snap.FilterLowHz,
-                FilterHighHzB = rx2Snap.FilterHighHz,
+                FilterLowHzB = storeLowB,
+                FilterHighHzB = storeHighB,
                 FilterPresetNameB = rx2Snap.FilterPresetName,
                 Rx2AudioMode = snap.Rx2AudioMode,
                 Rx2AfGainDb = rx2Snap.AfGainDb,

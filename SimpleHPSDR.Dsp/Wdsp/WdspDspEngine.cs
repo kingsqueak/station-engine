@@ -4212,8 +4212,8 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
                 // CW pitch with PostGen mode 0 (single tone).
                 double toneFreq = _txCurrentMode switch
                 {
-                    RxaMode.CWL => -CwDefaults.PitchHz,
-                    RxaMode.CWU => +CwDefaults.PitchHz,
+                    RxaMode.CWL => -CwPitch.Hz,
+                    RxaMode.CWU => +CwPitch.Hz,
                     _ => 0.0,
                 };
                 const double toneMag = 0.99999;

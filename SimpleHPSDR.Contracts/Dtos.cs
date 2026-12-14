@@ -1479,11 +1479,10 @@ public sealed record StateDto(
     SimpleHPSDR.Contracts.Rx2AudioMode Rx2AudioMode = SimpleHPSDR.Contracts.Rx2AudioMode.Both,
     SimpleHPSDR.Contracts.TxVfo TxVfo = SimpleHPSDR.Contracts.TxVfo.A,
 
-    // CW sidetone pitch in Hz. Currently a baked-in constant
-    // (CwDefaults.PitchHz); will become a user-settable preference
-    // (Thetis: Setup → DSP → Keyer → CW Pitch). On the wire now so
-    // the frontend already consumes the live value — when the setting
-    // lands, only the server-side source changes.
+    // CW pitch in Hz: the audio tone a signal on the dial comes out at, and
+    // the sidetone. It is the CW settings' sidetone pitch (CwPitch; Thetis:
+    // Setup → DSP → Keyer → CW Pitch); the receive offset and the CW filters
+    // follow it.
     int CwPitchHz = CwDefaults.PitchHz,
 
     // CTUN (click-tune / centred-tuning) toggle. When true, SetVfo moves only
