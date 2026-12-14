@@ -109,7 +109,15 @@ public sealed class DspSettingsStore : IDisposable
             NnrModel: e.NnrModel, NnrMaskFloorDb: e.NnrMaskFloorDb,
             NnrAlpha: e.NnrAlpha, NnrKneeDb: e.NnrKneeDb,
             NnrTauSeconds: e.NnrTauSeconds, NnrMaxGainDb: e.NnrMaxGainDb,
-            NnrAttackMs: e.NnrAttackMs, NnrReleaseMs: e.NnrReleaseMs);
+            NnrAttackMs: e.NnrAttackMs, NnrReleaseMs: e.NnrReleaseMs,
+            Nb1SlewMs: e.Nb1SlewMs, Nb1LeadMs: e.Nb1LeadMs,
+            Nb1HangMs: e.Nb1HangMs, Nb1BackTauMs: e.Nb1BackTauMs,
+            Nb2Mode: e.Nb2Mode,
+            Nb2SlewMs: e.Nb2SlewMs, Nb2LeadMs: e.Nb2LeadMs,
+            Nb2HangMs: e.Nb2HangMs, Nb2BackTauMs: e.Nb2BackTauMs,
+            SnbK1: e.SnbK1, SnbK2: e.SnbK2,
+            SnbPreSamples: e.SnbPreSamples, SnbPostSamples: e.SnbPostSamples,
+            SnbBridgeSamples: e.SnbBridgeSamples);
     }
 
     // CFC (Continuous Frequency Compressor) — issue #123. Persisted globally
@@ -805,6 +813,14 @@ public sealed class DspSettingsStore : IDisposable
                 NnrAlpha = config.NnrAlpha, NnrKneeDb = config.NnrKneeDb,
                 NnrTauSeconds = config.NnrTauSeconds, NnrMaxGainDb = config.NnrMaxGainDb,
                 NnrAttackMs = config.NnrAttackMs, NnrReleaseMs = config.NnrReleaseMs,
+                Nb1SlewMs = config.Nb1SlewMs, Nb1LeadMs = config.Nb1LeadMs,
+                Nb1HangMs = config.Nb1HangMs, Nb1BackTauMs = config.Nb1BackTauMs,
+                Nb2Mode = config.Nb2Mode,
+                Nb2SlewMs = config.Nb2SlewMs, Nb2LeadMs = config.Nb2LeadMs,
+                Nb2HangMs = config.Nb2HangMs, Nb2BackTauMs = config.Nb2BackTauMs,
+                SnbK1 = config.SnbK1, SnbK2 = config.SnbK2,
+                SnbPreSamples = config.SnbPreSamples, SnbPostSamples = config.SnbPostSamples,
+                SnbBridgeSamples = config.SnbBridgeSamples,
                 UpdatedUtc = DateTime.UtcNow,
             });
         }
@@ -841,6 +857,20 @@ public sealed class DspSettingsStore : IDisposable
             existing.NnrMaxGainDb = config.NnrMaxGainDb;
             existing.NnrAttackMs = config.NnrAttackMs;
             existing.NnrReleaseMs = config.NnrReleaseMs;
+            existing.Nb1SlewMs = config.Nb1SlewMs;
+            existing.Nb1LeadMs = config.Nb1LeadMs;
+            existing.Nb1HangMs = config.Nb1HangMs;
+            existing.Nb1BackTauMs = config.Nb1BackTauMs;
+            existing.Nb2Mode = config.Nb2Mode;
+            existing.Nb2SlewMs = config.Nb2SlewMs;
+            existing.Nb2LeadMs = config.Nb2LeadMs;
+            existing.Nb2HangMs = config.Nb2HangMs;
+            existing.Nb2BackTauMs = config.Nb2BackTauMs;
+            existing.SnbK1 = config.SnbK1;
+            existing.SnbK2 = config.SnbK2;
+            existing.SnbPreSamples = config.SnbPreSamples;
+            existing.SnbPostSamples = config.SnbPostSamples;
+            existing.SnbBridgeSamples = config.SnbBridgeSamples;
             existing.UpdatedUtc = DateTime.UtcNow;
             _entries.Update(existing);
         }
@@ -1140,6 +1170,22 @@ public sealed class DspSettingsEntry
     public double? NnrMaxGainDb { get; set; }
     public double? NnrAttackMs { get; set; }
     public double? NnrReleaseMs { get; set; }
+    // NB1/NB2 timing (ms) and NB2's gap mode. Null means "engine default".
+    public double? Nb1SlewMs { get; set; }
+    public double? Nb1LeadMs { get; set; }
+    public double? Nb1HangMs { get; set; }
+    public double? Nb1BackTauMs { get; set; }
+    public int? Nb2Mode { get; set; }
+    public double? Nb2SlewMs { get; set; }
+    public double? Nb2LeadMs { get; set; }
+    public double? Nb2HangMs { get; set; }
+    public double? Nb2BackTauMs { get; set; }
+    // SNB detector (k1, k2, and samples at 12 kHz). Null means WDSP's values.
+    public double? SnbK1 { get; set; }
+    public double? SnbK2 { get; set; }
+    public int? SnbPreSamples { get; set; }
+    public int? SnbPostSamples { get; set; }
+    public int? SnbBridgeSamples { get; set; }
     // CFC (Continuous Frequency Compressor) — issue #123. Master flags are
     // nullable so legacy rows (pre-CFC) load with CfcEnabled=null and
     // GetCfc() returns null → operator gets CfcConfig.Default. Per-band

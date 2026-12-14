@@ -386,6 +386,13 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
         // Single-writer on the pipeline thread + word-sized read on the worker = safe
         // without a lock (worst case: one extra frame at the old setting on toggle).
         public volatile NbMode CurrentNbMode = NbMode.Off;
+        // The blanker timing last sent to WDSP. Its setters restart the blanker
+        // (initBlanker / init_nob clear the delay line), so they are only called
+        // for a value that changed. Starts at what ApplyNbDefaults sets on create.
+        public NbTiming AppliedNb1 = NbTiming.Default;
+        public NbTiming AppliedNb2 = NbTiming.Default;
+        // The SNB detector settings last sent; starts at WDSP's create values.
+        public SnbSettings AppliedSnb = SnbSettings.Default;
         public volatile NrMode CurrentNrMode = NrMode.Off;
         // Operator RX DSP settings as last requested. DIGU/DIGL (or the FreeDV
         // RxDigitalBypass flag) apply them as all-off; leaving digital re-applies
@@ -2303,6 +2310,7 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
             NativeMethods.SetRXAANFRun(channelId, 0);
         }
 
+        ApplySnbSettings(channelId, cfg, state);
         lock (NbpGate) NativeMethods.SetRXASNBARun(channelId, cfg.SnbEnabled ? 1 : 0);
         // The notch-bandpass run flag gates BOTH the NBP toggle and the manual
         // notch database — so keep it on whenever active manual notches exist,
@@ -2322,6 +2330,7 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
         // dormant side keeps a stale value, harmless while its Run=0). UI slider
         // is 0..100; Thetis multiplies by 0.165 before passing to WDSP.
         double scaledThreshold = cfg.NbThreshold * NrDefaults.NbThresholdScale;
+        ApplyNbTiming(channelId, cfg, state);
         switch (cfg.NbMode)
         {
             case NbMode.Nb1:
@@ -6453,6 +6462,88 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
         }
         catch (OperationCanceledException) { }
         catch (InvalidOperationException) { }
+    }
+
+    /// <summary>One blanker's timing in WDSP units (seconds), and NB2's gap mode
+    /// (NB1 ignores it). Built from the operator's milliseconds by
+    /// <see cref="From"/>, which also keeps every value inside WDSP's fixed
+    /// buffers: nob.c and nobII.c size them for 2 ms at 1.536 MHz and their
+    /// setters do not check.</summary>
+    internal readonly record struct NbTiming(double Slew, double Lead, double Hang, double BackTau, int Mode)
+    {
+        public const double MaxTimeMs = 2.0;
+        public const double MinSlewMs = 0.01;
+        public const double MinBackTauMs = 1.0;
+        public const double MaxBackTauMs = 500.0;
+        public const int MaxMode = 4;
+
+        public static readonly NbTiming Default = new(
+            NrDefaults.NbTau, NrDefaults.NbAdvtime, NrDefaults.NbHangtime, NrDefaults.NbBacktau, 0);
+
+        public static NbTiming From(double? slewMs, double? leadMs, double? hangMs, double? backTauMs, int? mode) => new(
+            Seconds(slewMs, MinSlewMs, MaxTimeMs, NrDefaults.NbTau),
+            Seconds(leadMs, 0, MaxTimeMs, NrDefaults.NbAdvtime),
+            Seconds(hangMs, 0, MaxTimeMs, NrDefaults.NbHangtime),
+            Seconds(backTauMs, MinBackTauMs, MaxBackTauMs, NrDefaults.NbBacktau),
+            mode is >= 0 and <= MaxMode ? mode.Value : 0);
+
+        private static double Seconds(double? ms, double minMs, double maxMs, double fallbackSeconds) =>
+            ms is { } v && double.IsFinite(v) ? Math.Clamp(v, minMs, maxMs) / 1000.0 : fallbackSeconds;
+    }
+
+    // The operator's NB1/NB2 timing, sent only where it differs from what the
+    // channel has: each of these setters restarts its blanker.
+    private static void ApplyNbTiming(int id, NrConfig cfg, ChannelState state)
+    {
+        var nb1 = NbTiming.From(cfg.Nb1SlewMs, cfg.Nb1LeadMs, cfg.Nb1HangMs, cfg.Nb1BackTauMs, null);
+        var was1 = state.AppliedNb1;
+        if (nb1.Slew != was1.Slew) NativeMethods.SetEXTANBTau(id, nb1.Slew);
+        if (nb1.Hang != was1.Hang) NativeMethods.SetEXTANBHangtime(id, nb1.Hang);
+        if (nb1.Lead != was1.Lead) NativeMethods.SetEXTANBAdvtime(id, nb1.Lead);
+        if (nb1.BackTau != was1.BackTau) NativeMethods.SetEXTANBBacktau(id, nb1.BackTau);
+        state.AppliedNb1 = nb1;
+
+        var nb2 = NbTiming.From(cfg.Nb2SlewMs, cfg.Nb2LeadMs, cfg.Nb2HangMs, cfg.Nb2BackTauMs, cfg.Nb2Mode);
+        var was2 = state.AppliedNb2;
+        if (nb2.Mode != was2.Mode) NativeMethods.SetEXTNOBMode(id, nb2.Mode);
+        if (nb2.Slew != was2.Slew) NativeMethods.SetEXTNOBTau(id, nb2.Slew);
+        if (nb2.Hang != was2.Hang) NativeMethods.SetEXTNOBHangtime(id, nb2.Hang);
+        if (nb2.Lead != was2.Lead) NativeMethods.SetEXTNOBAdvtime(id, nb2.Lead);
+        if (nb2.BackTau != was2.BackTau) NativeMethods.SetEXTNOBBacktau(id, nb2.BackTau);
+        state.AppliedNb2 = nb2;
+    }
+
+    /// <summary>SNB's detector settings as WDSP takes them, from the operator's
+    /// values by <see cref="From"/>, which falls back to WDSP's create values
+    /// (RXA.c) and keeps each inside a range that makes sense. Lead, hang and
+    /// bridge are samples at SNB's 12 kHz rate.</summary>
+    internal readonly record struct SnbSettings(double K1, double K2, int Pre, int Post, int Bridge)
+    {
+        public const double MinK = 1, MaxK1 = 50, MaxK2 = 200;
+        public const int MaxEdgeSamples = 24;   // 2 ms
+        public const int MaxBridgeSamples = 48; // 4 ms
+
+        public static readonly SnbSettings Default = new(8.0, 20.0, 2, 2, 10);
+
+        public static SnbSettings From(double? k1, double? k2, int? pre, int? post, int? bridge) => new(
+            k1 is { } a && double.IsFinite(a) ? Math.Clamp(a, MinK, MaxK1) : Default.K1,
+            k2 is { } b && double.IsFinite(b) ? Math.Clamp(b, MinK, MaxK2) : Default.K2,
+            pre is { } c ? Math.Clamp(c, 0, MaxEdgeSamples) : Default.Pre,
+            post is { } d ? Math.Clamp(d, 0, MaxEdgeSamples) : Default.Post,
+            bridge is { } e ? Math.Clamp(e, 0, MaxBridgeSamples) : Default.Bridge);
+    }
+
+    // The operator's SNB detector settings, sent only where they changed.
+    private static void ApplySnbSettings(int id, NrConfig cfg, ChannelState state)
+    {
+        var snb = SnbSettings.From(cfg.SnbK1, cfg.SnbK2, cfg.SnbPreSamples, cfg.SnbPostSamples, cfg.SnbBridgeSamples);
+        var was = state.AppliedSnb;
+        if (snb.K1 != was.K1) NativeMethods.SetRXASNBAk1(id, snb.K1);
+        if (snb.K2 != was.K2) NativeMethods.SetRXASNBAk2(id, snb.K2);
+        if (snb.Pre != was.Pre) NativeMethods.SetRXASNBApresamps(id, snb.Pre);
+        if (snb.Post != was.Post) NativeMethods.SetRXASNBApostsamps(id, snb.Post);
+        if (snb.Bridge != was.Bridge) NativeMethods.SetRXASNBAbridge(id, snb.Bridge);
+        state.AppliedSnb = snb;
     }
 
     // Mirror Thetis radio.cs's NB property-setter behaviour: after create_*EXT

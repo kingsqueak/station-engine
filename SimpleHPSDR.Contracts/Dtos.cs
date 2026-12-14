@@ -221,7 +221,35 @@ public sealed record NrConfig(
     double? NnrTauSeconds = null,
     double? NnrMaxGainDb = null,
     double? NnrAttackMs = null,
-    double? NnrReleaseMs = null);
+    double? NnrReleaseMs = null,
+    // ---- NB1 (ANB) and NB2 (NOB) timing, each blanker its own ----
+    // Milliseconds. Null means the engine default (Thetis's running values:
+    // slew, lead and hang 0.05 ms, back tau 50 ms). WDSP's buffers allow slew,
+    // lead and hang up to 2 ms; the engine clamps. Nb2Mode is what NB2 puts in
+    // the gap: 0 zero, 1 hold the sample before, 2 hold the mean of the samples
+    // either side, 3 hold the sample after, 4 interpolate (nobII.c).
+    double? Nb1SlewMs = null,
+    double? Nb1LeadMs = null,
+    double? Nb1HangMs = null,
+    double? Nb1BackTauMs = null,
+    int? Nb2Mode = null,
+    double? Nb2SlewMs = null,
+    double? Nb2LeadMs = null,
+    double? Nb2HangMs = null,
+    double? Nb2BackTauMs = null,
+    // ---- SNB (WDSP's SNBA) detector ----
+    // Null means WDSP's own values (RXA.c create_snba): k1 8, k2 20, two
+    // samples blanked before and after each impulse, and gaps of up to 10
+    // samples between impulses bridged. Samples are at SNB's internal 12 kHz
+    // rate (one is 1/12 ms). k1 times the frame's median power is the level
+    // above which samples are left out of the background estimate; k2 times
+    // that estimate is the detection threshold (lower blanks more). The
+    // engine clamps.
+    double? SnbK1 = null,
+    double? SnbK2 = null,
+    int? SnbPreSamples = null,
+    int? SnbPostSamples = null,
+    int? SnbBridgeSamples = null);
 
 // Direct Smart NR diagnostic surface. The Smart NR analyzer still lives in
 // the frontend DSP-scene path; this DTO exposes that live condition together
