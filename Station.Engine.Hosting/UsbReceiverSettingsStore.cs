@@ -87,14 +87,21 @@ public sealed class UsbReceiverSettingsStore : IDisposable
         }
     }
 
-    /// <summary>Put the values <paramref name="change"/> gives over what is saved. Returns the result.</summary>
-    public UsbReceiverSettings Merge(string serial, UsbReceiverSettings change)
+    /// <summary>Put the values <paramref name="change"/> gives over what is saved. Returns the result.
+    /// <paramref name="family"/>, when given, records what kind of receiver this is (an rtl_tcp server is
+    /// listed for the picker from it).</summary>
+    public UsbReceiverSettings Merge(string serial, UsbReceiverSettings change, string? family = null)
     {
         string key = Key(serial);
         lock (_sync)
         {
             var merged = Get(key).With(change);
             var e = _entries.FindOne(x => x.Serial == key) ?? new Entry { Serial = key };
+            if (family is not null)
+            {
+                e.Family = family;
+                e.Name = serial.Trim();
+            }
             e.Antenna = merged.Antenna;
             e.AutoGain = merged.AutoGain;
             e.GainStep = merged.GainStep;
@@ -108,6 +115,26 @@ public sealed class UsbReceiverSettingsStore : IDisposable
             _entries.Upsert(e);
             return merged;
         }
+    }
+
+    /// <summary>The receivers of one kind that were connected here, as their serial was given, the latest first.</summary>
+    public IReadOnlyList<string> Known(string family, int most = 20)
+    {
+        lock (_sync)
+        {
+            return _entries.Find(x => x.Family == family)
+                .OrderByDescending(x => x.UpdatedUtc).ThenByDescending(x => x.Id)
+                .Select(x => x.Name ?? x.Serial)
+                .Take(most)
+                .ToList();
+        }
+    }
+
+    /// <summary>Forget a receiver and its settings. True when there was something to forget.</summary>
+    public bool Forget(string serial)
+    {
+        string key = Key(serial);
+        lock (_sync) return _entries.DeleteMany(x => x.Serial == key) > 0;
     }
 
     private static string Key(string serial) => serial.Trim().ToUpperInvariant();
@@ -127,6 +154,10 @@ public sealed class UsbReceiverSettingsStore : IDisposable
         public bool? BiasT { get; set; }
         public double? Ppm { get; set; }
         public bool? ZeroIf { get; set; }
+        /// <summary>The kind of receiver ("SDRplay", "RTL-SDR", "rtl_tcp"); null in entries saved before it was kept.</summary>
+        public string? Family { get; set; }
+        /// <summary>The serial as given (the key is in capitals): an rtl_tcp server's address.</summary>
+        public string? Name { get; set; }
         public DateTime UpdatedUtc { get; set; }
     }
 }

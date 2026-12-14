@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 KC2RGW Chris
 
 using SimpleHPSDR.IqSources;
+using SimpleHPSDR.IqSources.Rtl;
 using SimpleHPSDR.IqSources.SdrPlay;
 
 namespace SimpleHPSDR.Server;
@@ -54,6 +55,13 @@ public sealed record UsbReceiverStatus
 
     /// <summary>Samples its stream has lost since it was connected.</summary>
     public long LostSamples { get; init; }
+
+    /// <summary>What the operator knows the front-end gain control as: "LNA" on an RSP, "Gain" on an RTL-SDR.</summary>
+    public string GainName { get; init; } = "LNA";
+    /// <summary>The gain of each step in dB, step 0 first, when the receiver's steps are gains (RTL-SDR); empty otherwise.</summary>
+    public IReadOnlyList<double> GainStepsDb { get; init; } = [];
+    /// <summary>A line about the receiver's front end now ("R820T tuner", "HF by direct sampling: no gain control"), or null.</summary>
+    public string? Note { get; init; }
 }
 
 /// <summary>Puts a USB receiver's settings on its source and reads them back.</summary>
@@ -95,6 +103,7 @@ internal static class UsbReceiverControl
     {
         if (source is null) return new UsbReceiverStatus();
         var rsp = source as SdrPlaySource;
+        var rtl = source as RtlSourceBase;
         return new UsbReceiverStatus
         {
             Connected = true,
@@ -125,6 +134,16 @@ internal static class UsbReceiverControl
             HasZeroIf = rsp is not null,
             ZeroIf = rsp is not null && !rsp.LowIf,
             LostSamples = lostSamples,
+            GainName = rtl is null ? "LNA" : "Gain",
+            GainStepsDb = rtl?.GainStepsDb ?? [],
+            Note = rtl is null ? null : RtlNote(rtl),
         };
     }
+
+    internal static string RtlNote(RtlSourceBase rtl) => rtl.HfPath switch
+    {
+        RtlHfPath.DirectSampling => "HF by direct sampling (Q branch): no gain control. Auto turns on the RTL's own AGC.",
+        RtlHfPath.Upconverter => $"HF through the dongle's upconverter, {rtl.TunerChip} tuner",
+        _ => rtl.TunerChip.Length > 0 ? $"{rtl.TunerChip} tuner" : "",
+    };
 }

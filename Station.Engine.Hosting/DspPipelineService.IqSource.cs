@@ -6,6 +6,7 @@ using SimpleHPSDR.Contracts;
 using SimpleHPSDR.Dsp;
 using SimpleHPSDR.Dsp.Wdsp;
 using SimpleHPSDR.IqSources;
+using SimpleHPSDR.IqSources.Rtl;
 using SimpleHPSDR.IqSources.SdrPlay;
 
 namespace SimpleHPSDR.Server;
@@ -70,6 +71,10 @@ public partial class DspPipelineService
         if (_iqSourceFactoryForTest?.Invoke(family) is { } made) return made;
         if (string.Equals(family, SdrPlaySource.FamilyName, StringComparison.OrdinalIgnoreCase))
             return new SdrPlaySource(_loggerFactory.CreateLogger<SdrPlaySource>());
+        if (string.Equals(family, RtlSdrSource.FamilyName, StringComparison.OrdinalIgnoreCase))
+            return new RtlSdrSource(_loggerFactory.CreateLogger<RtlSdrSource>());
+        if (string.Equals(family, RtlTcpSource.FamilyName, StringComparison.OrdinalIgnoreCase))
+            return new RtlTcpSource(_loggerFactory.CreateLogger<RtlTcpSource>());
         if (string.Equals(family, ToneIqSource.FamilyName, StringComparison.OrdinalIgnoreCase))
             return new ToneIqSource();
         throw new InvalidOperationException($"No USB receiver of the kind '{family}' is known.");

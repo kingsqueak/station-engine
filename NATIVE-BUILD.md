@@ -19,6 +19,7 @@ source tree.
 | `simplehpsdr_asio.dll` | `native/asio/`; Windows-only ASIO 2.3.4 host bridge, including the SDK interface source used to build it |
 | `codec2.dll`, `libcodec2.so`, `libcodec2.dylib` | `native/codec2/`; its CMake recipe fetches codec2 1.2.0 and applies the included build-system patch |
 | `simplehpsdr_rade.dll`, `libsimplehpsdr_rade.so`, `libsimplehpsdr_rade.dylib` | `native/radae/`; exact pinned upstream slices are materialized under `native/radae/vendor/` and bound to the binaries in `native/radae/vendor/BINARY-SOURCE-BINDING.json` |
+| `rtlsdr.dll`, `librtlsdr.dylib` | `native/rtlsdr/`; its CMake recipe fetches osmocom rtl-sdr v2.0.3 and links a static libusb 1.0.30 (see "librtlsdr in CI" below) |
 
 The `.gitkeep` files in otherwise-empty RID directories are packaging
 placeholders, not native artifacts.
@@ -110,6 +111,38 @@ every plan for the FFTW in the package (`WdspWisdomParallel.TryUseSeed`;
 none). It depends on FFTW and on the plan list in `wisdom.c`, not on the rest
 of WDSP, so it needs replacing only when one of those changes; the workflow
 fails if the committed file no longer holds every plan for the committed FFTW.
+
+## librtlsdr in CI: Mac and Windows
+
+The RTL-SDR library is built only by the `Native libraries` workflow, never on
+a developer's machine for committing, like WDSP. `native/rtlsdr/CMakeLists.txt`
+fetches osmocom rtl-sdr at the pinned commit (tag v2.0.3, the first to know
+the RTL-SDR Blog V4L as well as the V4) and compiles only the library:
+`librtlsdr.c` and the five tuner drivers, with `rtlsdr_EXPORTS` and hidden
+visibility as upstream's own CMake does. libusb is linked in statically, so
+each runtime carries one file:
+
+- `rtlsdr-macos` (osx-arm64, macOS 14.0 minimum; osx-x64, 12.0 minimum, cross-built
+  on the Apple silicon runner): libusb 1.0.30 from its release tarball, checked by
+  SHA-256 and configured `--disable-shared --enable-static` for the same
+  architecture and minimum; the library links only libSystem, libobjc and the
+  IOKit, CoreFoundation and Security frameworks. The check step fails the job on
+  a wrong architecture or minimum, a missing export, an exported `libusb_`
+  symbol, or any other dependency.
+- `rtlsdr-windows` (win-x64, win-arm64): vcpkg's `libusb` in the same static
+  triplets as WDSP, Visual Studio with ClangCL. The check step fails the job if
+  `rtlsdr.dll` imports a libusb DLL or lacks an export the engine calls.
+
+Copy each `rtlsdr-<rid>` artifact into `SimpleHPSDR.Dsp/runtimes/<rid>/native/`
+and commit the four together. The engine looks there first
+(`RtlSdrNative.LibraryCandidates`), then beside itself, then at Homebrew's and
+MacPorts' copies. Linux packages carry no librtlsdr: the engine opens the
+system's (`librtlsdr.so.2` or `.so.0`). Only librtlsdr 2.0.2 or later knows the
+RTL-SDR Blog V4's upconverter; older system packages (Debian bookworm has
+0.6.0) work with other dongles.
+
+To update, bump `RTLSDR_GIT_TAG` (and the libusb pins in the workflow), push,
+and commit the new artifacts.
 
 ## Linux x64
 

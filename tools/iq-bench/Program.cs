@@ -5,7 +5,7 @@
 // Receive only: nothing here can transmit.
 //
 //   iq-bench list
-//       the SDRplay radios plugged in and free
+//       the SDRplay radios plugged in and free (with "rtl": the RTL-SDR dongles)
 //   iq-bench run [rates] [MHz] [seconds]
 //       run at each rate in turn (kHz, commas, or "all": 1536,768,384,192) on a centre frequency
 //       (14.2 MHz when not given) for the given seconds each (600 when not given). A line each second:
@@ -28,12 +28,21 @@
 //     notch                     the MW/FM notch on
 //     stall                     after 20 s act as a jammed USB pipe: the watchdog should restart the radio
 //     iq=<file>                 keep the last rate's samples as raw interleaved 32-bit float I/Q (large)
+//
+//   RTL-SDR instead of SDRplay:
+//     rtl                       an RTL-SDR dongle on USB through librtlsdr (radio= its serial)
+//     tcp=<host:port>           an RTL-SDR served by rtl_tcp on another computer
+//     gain=<step>               the tuner's gain step held there, 0 the most (otherwise automatic)
+//     ppm=<n>                   frequency correction, whole ppm
+//   iq-bench rtl serve [port]   a pretend rtl_tcp server on 127.0.0.1 (no dongle; port 1234 when not given)
+//   ant=, adc=, gr=, vendoragc, narrow, notch, stall, zeroif and lowif are SDRplay's.
 
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using Microsoft.Extensions.Logging;
 using SimpleHPSDR.IqSources;
+using SimpleHPSDR.IqSources.Rtl;
 using SimpleHPSDR.IqSources.SdrPlay;
 
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
@@ -41,13 +50,18 @@ CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
 string? Opt(string name) => args.FirstOrDefault(a => a.StartsWith(name + "="))?[(name.Length + 1)..];
 bool Flag(string name) => args.Contains(name);
-string[] words = args.Where(a => !a.Contains('=') && a is not ("vendoragc" or "narrow" or "notch" or "stall" or "lowif" or "zeroif")).ToArray();
+string[] words = args.Where(a => !a.Contains('=') && a is not ("vendoragc" or "narrow" or "notch" or "stall" or "lowif" or "zeroif" or "rtl")).ToArray();
+bool rtlUsb = Flag("rtl"), rtlTcp = Opt("tcp") is not null;
 
 if (words.Length == 0 || words[0] is "-h" or "--help" or "help")
 {
     Console.WriteLine("iq-bench list | run [rates kHz|all] [MHz] [seconds]  [radio=] [ant=A|B|C] [adc=MHz] [lna=] [gr=] [vendoragc] [narrow] [notch] [stall] [zeroif] [lowif] [iq=file]");
+    Console.WriteLine("iq-bench [rtl | tcp=host:port] list | run [rates kHz|all] [MHz] [seconds]  [radio=serial] [gain=step] [ppm=n] [iq=file]");
+    Console.WriteLine("iq-bench rtl serve [port]");
     return 0;
 }
+
+if (rtlUsb || rtlTcp) return RtlBench.Run(words, Opt, rtlTcp);
 
 if (!SdrPlaySource.ApiLooksInstalled())
 {
@@ -133,22 +147,7 @@ foreach (int rate in rates)
     }
 }
 
-Console.WriteLine();
-Console.WriteLine("Summary");
-Console.WriteLine("  rate kHz   ran s   measured S/s     error ppm   lost (gaps)    held back  longest gap ms  >50ms >100ms  centre spike dB  floor dBFS/bin  verdict");
-foreach (var r in results)
-{
-    if (r.Error is not null)
-    {
-        Console.WriteLine($"  {r.RateHz / 1e3,8:0}   {r.Error}");
-        continue;
-    }
-    double ppm = (r.MeasuredRate / r.RateHz - 1) * 1e6;
-    // Gaps under the watchdog's 3 s are the API's bursts, which the engine buffers: reported, not failed.
-    string verdict = r.Lost == 0 && Math.Abs(ppm) < 100 && r.LongestGapMs < 250 && !r.Failed ? "OK" : "PROBLEM";
-    Console.WriteLine($"  {r.RateHz / 1e3,8:0} {r.Seconds,7:0} {r.MeasuredRate,14:0.0} {ppm,13:0.0} {r.Lost,9} ({r.LostEvents}) {r.HeldBack,11} "
-        + $"{r.LongestGapMs,15:0.0} {r.Gaps50,6} {r.Gaps100,6} {r.SpikeDb,16:0.0} {r.FloorDbfs,15:0.0}  {verdict}");
-}
+Report.Summary(results);
 return results.All(r => r.Error is null) ? 0 : 1;
 
 /// <summary>What one rate gave.</summary>
@@ -156,8 +155,10 @@ sealed record RateResult(int RateHz, double Seconds, double MeasuredRate, long L
     double LongestGapMs, long Gaps50, long Gaps100, double SpikeDb, double FloorDbfs, bool Failed, string? Error = null);
 
 /// <summary>One rate: start the radio, watch it for the time given, stop it.</summary>
-sealed class Bench(SdrPlaySource src, int rateHz, double centerHz, int seconds, bool stall, string? iqFile)
+sealed class Bench(IIqSource src, int rateHz, double centerHz, int seconds, bool stall, string? iqFile)
 {
+    private readonly SdrPlaySource? _rsp = src as SdrPlaySource;
+    private long HeldBack => _rsp?.HeldBackSamples ?? 0;
     private const int FftSize = 16384, SpikeFrames = 8;
     // The API hands over a burst at the start: the rate is measured from here on.
     private const double WarmUpSeconds = 2, GapReportMs = 100;
@@ -192,13 +193,17 @@ sealed class Bench(SdrPlaySource src, int rateHz, double centerHz, int seconds, 
         if (iqFile is not null) _iq = File.Create(iqFile);
         src.Samples += OnSamples;
         src.Failed += OnFailed;
-        _heldAtStart = src.HeldBackSamples;
+        _heldAtStart = HeldBack;
         try
         {
             src.Start(rateHz, centerHz);
             Console.WriteLine();
-            Console.WriteLine($"== {src.Description}: {rateHz / 1e3:0} kHz ({(src.IfKhz > 0 ? $"low IF {src.IfKhz} kHz, 2 MS/s" : $"zero IF, ADC {src.ActualAdcRateHz / 1e6:0.###} MHz")} / {src.Decimation}, "
-                + $"IF filter {src.IfBandwidthKhz} kHz), {centerHz / 1e6:0.######} MHz, {src.Antenna}");
+            if (_rsp is { } rsp)
+                Console.WriteLine($"== {src.Description}: {rateHz / 1e3:0} kHz ({(rsp.IfKhz > 0 ? $"low IF {rsp.IfKhz} kHz, 2 MS/s" : $"zero IF, ADC {rsp.ActualAdcRateHz / 1e6:0.###} MHz")} / {rsp.Decimation}, "
+                    + $"IF filter {rsp.IfBandwidthKhz} kHz), {centerHz / 1e6:0.######} MHz, {src.Antenna}");
+            else if (src is RtlSourceBase rtl)
+                Console.WriteLine($"== {src.Description}: {rateHz / 1e3:0} kHz (1536k / {RtlSourceBase.HardwareRateHz / rateHz}), {rtl.TunerChip} tuner, "
+                    + $"{centerHz / 1e6:0.######} MHz, HF path {rtl.HfPath}, {(rtl.AutoGain ? "automatic gain" : $"gain step {rtl.GainStep}")}");
             Console.WriteLine("     s     S/s  lost(gaps)  blocks/s  max gap ms  level dBFS  peak dBFS  LNA  IF GR  gain dB  OVL");
             var clock = Stopwatch.StartNew();
             _startClock = Stopwatch.GetTimestamp();
@@ -211,7 +216,7 @@ sealed class Bench(SdrPlaySource src, int rateHz, double centerHz, int seconds, 
                 if (stall && s == 20)
                 {
                     Console.WriteLine("  -- acting as a jammed USB pipe: samples dropped until the watchdog restarts the radio");
-                    src.SimulateStall = true;
+                    if (_rsp is not null) _rsp.SimulateStall = true;
                 }
                 long samples, blocks, lost, lostEvents;
                 double power, peak, gapMs;
@@ -231,7 +236,7 @@ sealed class Bench(SdrPlaySource src, int rateHz, double centerHz, int seconds, 
                 }
                 foreach (string g in gaps) Console.WriteLine(g);
                 Console.WriteLine($"  {s,4} {samples - lastSamples,9} {lost,6} ({lostEvents}) {blocks - lastBlocks,8} {gapMs,11:0.0} {Db(power),11:0.0} "
-                    + $"{Db(peak * peak),10:0.0} {src.ActiveGainStep,4} {src.IfGainReductionDb,6} {src.GainDb,8:0.0}  {(src.Overloaded ? "OVL" : "")}");
+                    + $"{Db(peak * peak),10:0.0} {src.ActiveGainStep,4} {_rsp?.IfGainReductionDb ?? 0,6} {src.GainDb,8:0.0}  {(src.Overloaded ? "OVL" : "")}");
                 lastSamples = samples;
                 lastBlocks = blocks;
             }
@@ -242,7 +247,7 @@ sealed class Bench(SdrPlaySource src, int rateHz, double centerHz, int seconds, 
                 _rateOpen = false;          // the spike's retunes are not part of it
                 double d = _sn * _sxx - _sx * _sx;
                 double measured = _sn > 2 && d > 0 ? (_sn * _sxy - _sx * _sy) / d : 0;
-                result = new RateResult(rateHz, ran, measured, _lost, _lostEvents, src.HeldBackSamples - _heldAtStart,
+                result = new RateResult(rateHz, ran, measured, _lost, _lostEvents, HeldBack - _heldAtStart,
                     Stopwatch.GetElapsedTime(0, _longestGap).TotalMilliseconds, _gaps50, _gaps100, double.NaN, double.NaN, _failed);
             }
             var spikes = new List<(double spike, double floor)>();
@@ -308,7 +313,7 @@ sealed class Bench(SdrPlaySource src, int rateHz, double centerHz, int seconds, 
             if (_rateOpen && Stopwatch.GetElapsedTime(_firstBlock, now).TotalSeconds >= WarmUpSeconds)
             {
                 // Held-back samples arrived too (none without a retune), so they count.
-                long arrived = _samples + src.HeldBackSamples - _heldAtStart;
+                long arrived = _samples + HeldBack - _heldAtStart;
                 if (_rateFromBlock < 0)
                 {
                     _rateFromBlock = now;
@@ -450,4 +455,27 @@ sealed class ConsoleLog : ILogger
     public bool IsEnabled(LogLevel logLevel) => true;
     public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
         Console.Error.WriteLine($"{DateTime.Now:HH:mm:ss} {formatter(state, exception)}{(exception is null ? "" : " " + exception.Message)}");
+}
+
+static class Report
+{
+    public static void Summary(List<RateResult> results)
+    {
+        Console.WriteLine();
+        Console.WriteLine("Summary");
+        Console.WriteLine("  rate kHz   ran s   measured S/s     error ppm   lost (gaps)    held back  longest gap ms  >50ms >100ms  centre spike dB  floor dBFS/bin  verdict");
+        foreach (var r in results)
+        {
+            if (r.Error is not null)
+            {
+                Console.WriteLine($"  {r.RateHz / 1e3,8:0}   {r.Error}");
+                continue;
+            }
+            double ppm = (r.MeasuredRate / r.RateHz - 1) * 1e6;
+            // Gaps under the watchdog's 3 s are the API's bursts, which the engine buffers: reported, not failed.
+            string verdict = r.Lost == 0 && Math.Abs(ppm) < 100 && r.LongestGapMs < 250 && !r.Failed ? "OK" : "PROBLEM";
+            Console.WriteLine($"  {r.RateHz / 1e3,8:0} {r.Seconds,7:0} {r.MeasuredRate,14:0.0} {ppm,13:0.0} {r.Lost,9} ({r.LostEvents}) {r.HeldBack,11} "
+                + $"{r.LongestGapMs,15:0.0} {r.Gaps50,6} {r.Gaps100,6} {r.SpikeDb,16:0.0} {r.FloorDbfs,15:0.0}  {verdict}");
+        }
+    }
 }

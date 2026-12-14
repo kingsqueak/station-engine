@@ -25,6 +25,7 @@ internal sealed record UsbConnectRequest(
     bool? ZeroIf = null,
     // The antenna socket, as the receiver names it ("Antenna C") or its letter. Omitted: as last saved, else the receiver's first.
     string? Antenna = null);
+internal sealed record UsbForgetRequest(string? Serial, string? Family = null);
 internal sealed record P1ConnectionIdentity(P1Radio? Probe, HpsdrBoardKind BoardKind);
 internal enum P2TakeoverPreflight
 {
@@ -394,10 +395,19 @@ public static class RadioConnectionEndpoints
             string family = string.IsNullOrWhiteSpace(req.Family)
                 ? SimpleHPSDR.IqSources.SdrPlay.SdrPlaySource.FamilyName
                 : req.Family.Trim();
+            string serial = req.Serial.Trim();
+            // An rtl_tcp server is named by its address: the same server is one entry however it was typed.
+            if (string.Equals(family, SimpleHPSDR.IqSources.Rtl.RtlTcpSource.FamilyName, StringComparison.OrdinalIgnoreCase))
+            {
+                family = SimpleHPSDR.IqSources.Rtl.RtlTcpSource.FamilyName;
+                serial = SimpleHPSDR.IqSources.Rtl.RtlTcpSource.NormalizeAddress(serial)
+                    ?? string.Empty;
+                if (serial.Length == 0)
+                    return Results.BadRequest(new { error = "An rtl_tcp server is named host:port (port 1234 when left out)." });
+            }
             try
             {
                 // What was saved for this receiver, with what the request names put over it.
-                string serial = req.Serial.Trim();
                 var settings = usbSettings.Get(serial).With(new UsbReceiverSettings { Antenna = req.Antenna, ZeroIf = req.ZeroIf });
                 // A rig link is set up: the antenna may share a feed with a transmitter. Bias T saved
                 // from before the link existed is not applied, and is switched off for good.
@@ -412,7 +422,7 @@ public static class RadioConnectionEndpoints
                     .ConfigureAwait(false);
                 var source = dsp.ActiveIqSource;
                 if (source?.Radio?.Serial is { Length: > 0 } opened)
-                    usbSettings.Merge(opened, new UsbReceiverSettings { Antenna = source.Antenna, ZeroIf = settings.ZeroIf ?? false });
+                    usbSettings.Merge(opened, new UsbReceiverSettings { Antenna = source.Antenna, ZeroIf = settings.ZeroIf ?? false }, source.Family);
                 return Results.Ok(new
                 {
                     protocol = "USB",
@@ -488,7 +498,21 @@ public static class RadioConnectionEndpoints
 
         // Whether USB receivers are looked for, and what stands in the way when none is listed.
         endpoints.MapGet("/api/radios/usb", (IRadioDiscoveryExtension extension) =>
-            Results.Ok((extension as UsbRadioDiscoveryExtension)?.Status() ?? new UsbDiscoveryStatus(false, false, null, [])));
+            Results.Ok((extension as UsbRadioDiscoveryExtension)?.Status() ?? UsbDiscoveryStatus.Off));
+
+        // Forget a receiver and its saved settings: for an rtl_tcp server, it is no longer listed.
+        endpoints.MapPost("/api/radios/usb/forget", (UsbForgetRequest req, UsbReceiverSettingsStore usbSettings, DspPipelineService dsp) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Serial)) return Results.BadRequest(new { error = "serial is required." });
+            string serial = req.Serial.Trim();
+            if (string.Equals(req.Family, SimpleHPSDR.IqSources.Rtl.RtlTcpSource.FamilyName, StringComparison.OrdinalIgnoreCase))
+                serial = SimpleHPSDR.IqSources.Rtl.RtlTcpSource.NormalizeAddress(serial) ?? serial;
+            if (string.Equals(dsp.ActiveIqSource?.Radio?.Serial, serial, StringComparison.OrdinalIgnoreCase))
+                return Results.Conflict(new { error = "That receiver is connected: disconnect it first." });
+            bool forgotten = usbSettings.Forget(serial);
+            log.LogInformation("api.radios.usb.forget serial={Serial} forgotten={Forgotten}", serial, forgotten);
+            return Results.Ok(new { forgotten });
+        });
 
         endpoints.MapPost("/api/disconnect/p2", async (
             DspPipelineService dsp,

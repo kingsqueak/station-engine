@@ -1,0 +1,18 @@
+libusb 1.0.30
+https://libusb.info/  https://github.com/libusb/libusb
+
+Linked statically into librtlsdr.dylib (macOS; built from the release
+tarball libusb-1.0.30.tar.bz2, SHA-256
+fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf) and
+rtlsdr.dll (Windows; vcpkg's libusb port, static triplets) in the Native
+libraries workflow. Used unmodified.
+
+Copyright the libusb authors, who are named in the AUTHORS file of the
+tarball above and in each source file's own notice.
+
+libusb is licensed under the GNU Lesser General Public License, version 2.1
+or (at your option) any later version; the text is libusb-COPYING. Its
+source is the tarball named above. The object files needed to relink
+librtlsdr against a modified libusb are produced by the same recipe
+(native/rtlsdr/CMakeLists.txt with LIBUSB_LIBRARY pointing at the new
+library), from the corresponding source this project conveys.

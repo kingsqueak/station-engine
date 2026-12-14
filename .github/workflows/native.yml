@@ -4,6 +4,8 @@
 # sources change, and the committed ones are replaced together from this run's
 # artifacts; a WDSP built on a developer's machine is for testing only.
 # miniaudio and RADE for macOS are still built on a Mac (see NATIVE-BUILD.md).
+# librtlsdr (with a static libusb) is built for the Mac and Windows packages;
+# Linux uses the system's package.
 # codec2 and FFTW don't change here and keep their committed binaries.
 # The Linux arm64 run also plans FFTW's wisdom with the new WDSP and the
 # committed FFTW (wdspWisdom01.seed): a Raspberry Pi takes that file from the
@@ -28,6 +30,7 @@ on:
       - 'native/wdsp/**'
       - 'native/rnnoise/**'
       - 'native/libspecbleach/**'
+      - 'native/rtlsdr/**'
       - 'SimpleHPSDR.Dsp/runtimes/linux-arm64/native/libfftw3*'
       - '.github/workflows/native.yml'
 
@@ -234,6 +237,130 @@ jobs:
         with:
           name: wdsp-${{ matrix.rid }}
           path: out/libwdsp.dylib
+
+  # librtlsdr (osmocom rtl-sdr, pinned in native/rtlsdr/CMakeLists.txt) for the
+  # Mac and Windows packages, with libusb linked in statically so the package
+  # carries one file per runtime. Linux uses the system's librtlsdr package.
+  # Copy each rtlsdr-<rid> artifact into SimpleHPSDR.Dsp/runtimes/<rid>/native/.
+  rtlsdr-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: osx-arm64, arch: arm64, host: aarch64-apple-darwin, target: '14.0' }
+          - { rid: osx-x64, arch: x86_64, host: x86_64-apple-darwin, target: '12.0' }
+    runs-on: macos-26
+    env:
+      LIBUSB_VERSION: '1.0.30'
+      LIBUSB_SHA256: fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf
+    steps:
+      - uses: actions/checkout@v4
+      - name: Static libusb
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o libusb.tar.bz2 \
+            "https://github.com/libusb/libusb/releases/download/v$LIBUSB_VERSION/libusb-$LIBUSB_VERSION.tar.bz2"
+          echo "$LIBUSB_SHA256  libusb.tar.bz2" | shasum -a 256 -c -
+          tar xjf libusb.tar.bz2
+          cd "libusb-$LIBUSB_VERSION"
+          ./configure --host=${{ matrix.host }} --prefix="$RUNNER_TEMP/libusb" \
+            --disable-shared --enable-static \
+            CFLAGS="-O2 -arch ${{ matrix.arch }} -mmacosx-version-min=${{ matrix.target }}"
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          test "$(lipo -archs "$RUNNER_TEMP/libusb/lib/libusb-1.0.a")" = "${{ matrix.arch }}"
+      - name: Build
+        run: |
+          set -euo pipefail
+          brew install ninja
+          cmake -S native/rtlsdr -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.target }} \
+            -DLIBUSB_INCLUDE_DIR="$RUNNER_TEMP/libusb/include/libusb-1.0" \
+            -DLIBUSB_LIBRARY="$RUNNER_TEMP/libusb/lib/libusb-1.0.a"
+          cmake --build build --parallel
+          mkdir -p out
+          cp build/librtlsdr.dylib out/
+          codesign -f -s - out/librtlsdr.dylib
+      - name: Check exports and links
+        run: |
+          set -euo pipefail
+          lib=out/librtlsdr.dylib
+          test "$(lipo -archs "$lib")" = "${{ matrix.arch }}"
+          minos=$(otool -l "$lib" | awk '/LC_BUILD_VERSION/ {f=1} f && /minos/ {print $2; exit}')
+          echo "minos $minos"
+          test "$minos" = "${{ matrix.target }}"
+          syms=$(nm -gU "$lib")
+          for sym in rtlsdr_get_device_count rtlsdr_get_device_usb_strings rtlsdr_open rtlsdr_close \
+                     rtlsdr_get_tuner_type rtlsdr_get_tuner_gains rtlsdr_set_tuner_gain rtlsdr_set_center_freq \
+                     rtlsdr_set_direct_sampling rtlsdr_set_bias_tee rtlsdr_read_async rtlsdr_cancel_async; do
+            if ! grep -E " _$sym\$" <<<"$syms"; then
+              echo "missing export: $sym"
+              exit 1
+            fi
+          done
+          if grep -E " _libusb_" <<<"$syms"; then
+            echo "libusb is exported"
+            exit 1
+          fi
+          otool -L "$lib"
+          unexpected=$(otool -L "$lib" | sed 1,2d | grep -v -E "/usr/lib/libSystem\.B\.dylib|/usr/lib/libobjc\.A\.dylib|/System/Library/Frameworks/(IOKit|CoreFoundation|Security)\.framework/" || true)
+          if [ -n "$unexpected" ]; then
+            echo "unexpected dependencies:"
+            echo "$unexpected"
+            exit 1
+          fi
+          codesign --verify "$lib"
+          shasum -a 256 "$lib"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rtlsdr-${{ matrix.rid }}
+          path: out/librtlsdr.dylib
+
+  rtlsdr-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: win-x64, arch: x64, triplet: x64-windows-static-md, crt: MultiThreadedDLL }
+          - { rid: win-arm64, arch: ARM64, triplet: arm64-windows-static, crt: MultiThreaded }
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "libusb:${{ matrix.triplet }}"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S native/rtlsdr -B build -A ${{ matrix.arch }} -T ClangCL `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=${{ matrix.crt }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item build/Release/rtlsdr.dll out/
+      - name: Check exports and links
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $exports = & $dumpbin /nologo /exports out/rtlsdr.dll | Out-String
+          foreach ($sym in 'rtlsdr_get_device_count','rtlsdr_open','rtlsdr_set_center_freq','rtlsdr_set_direct_sampling','rtlsdr_set_bias_tee','rtlsdr_read_async','rtlsdr_cancel_async') {
+            if ($exports -notmatch "\b$sym\b") { throw "missing export: $sym" }
+          }
+          $deps = & $dumpbin /nologo /dependents out/rtlsdr.dll | Out-String
+          Write-Output $deps
+          if ($deps -match 'libusb') { throw 'libusb is not linked in statically' }
+          Get-FileHash out/rtlsdr.dll -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rtlsdr-${{ matrix.rid }}
+          path: out/rtlsdr.dll
 
   linux:
     strategy:

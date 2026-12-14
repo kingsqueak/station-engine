@@ -19,6 +19,8 @@ preserved verbatim in [`THIRD-PARTY-LICENSES`](THIRD-PARTY-LICENSES/).
 | Steinberg ASIO SDK | 2.3.4, official archive SHA-256 `d5ebf0c20dd2c5f43771fd0c1418f4b361bf52434ee670097cfa6b3a335e2eca` | GPL-3.0-only option selected | `SimpleHPSDR.Dsp/runtimes/win-*/native/simplehpsdr_asio.dll`; optional Windows low-latency local-audio host bridge. Complete SDK-derived source and build controls: `native/asio/`. Zeus does not rely on the proprietary ASIO SDK license. | `Steinberg-ASIO-SDK-LICENSE.txt` |
 | wsprd (WSPR decoder) | pavel-demin/wsprd extract of WSJT-X `wsprd`, commit `8aa903085479910c77de95f7e7c178f66a245ed3` | GPL-3.0-or-later | Compiled into `libsimplehpsdr_wspr.so`, `libsimplehpsdr_wspr.dylib`, or `simplehpsdr_wspr.dll` under `SimpleHPSDR.Dsp/runtimes/**/native/`; loaded only by the engine's WSPR decoder service. Vendored source is kept byte-for-byte under `native/wspr/vendor/`; the Zeus shim and build recipe are `native/wspr/`. Its GPL-3.0-or-later terms make the conveyed engine GPL-3.0-or-later, as `SpeTaurus/` already does. | `wsprd-NOTICE`; `../LICENSE.GPL-3.0` |
 | PFFFT | as vendored in the wsprd extract above | BSD-style (FFTPACKv5 terms) | `pffft.c` is compiled into the same `simplehpsdr_wspr` shared library. | `pffft-LICENSE` |
+| librtlsdr (osmocom rtl-sdr) | tag v2.0.3, commit `797f8143266d983c56d8f35d2d442527529dd8a5` | GPL-2.0-or-later (`tuner_fc2580.c` has no notice of its own; the tree's COPYING is GPL-2.0) | `SimpleHPSDR.Dsp/runtimes/{osx,win}-*/native/{lib,}rtlsdr.*`; loaded only when the user looks for or opens an RTL-SDR dongle. Built unmodified from the pinned source by `native/rtlsdr/` in the `Native libraries` workflow. Linux packages carry none and use the system's librtlsdr. | `librtlsdr-NOTICE`; `../LICENSE.GPL-2.0` |
+| libusb | 1.0.30 (macOS: release tarball, SHA-256 `fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf`; Windows: vcpkg) | LGPL-2.1-or-later | Linked statically into the librtlsdr libraries above; used unmodified. | `libusb-NOTICE`; `libusb-COPYING` |
 | codec2 | 1.2.0, commit `06d4c11e699b0351765f10398abb4f663a984f36` | LGPL-2.1 | `SimpleHPSDR.Dsp/runtimes/**/native/{lib,}codec2.*`; conveyed by the exported DSP project. The pinned fetch recipe and Zeus build patch are in `native/codec2/`. | `Codec2-COPYING` |
 | RADE C modem | Thetis-RADE commit `f7605a46bd21275ab8b9edd00d4a1b6fae6eabe8` | BSD-2-Clause | Compiled into `libsimplehpsdr_rade.so`, `libsimplehpsdr_rade.dylib`, or `simplehpsdr_rade.dll`, which is conveyed by the exported DSP project for four RIDs including osx-arm64. Build glue and pinned source provenance: `native/radae/`. | `RADE-radae_c-LICENSE` |
 | Opus DNN/FARGAN | Opus commit `940d4e5af64351ca8ba8390df3f555484c567fbb` through the pinned Thetis-RADE composition | BSD-3-Clause | Compiled into the RADE shared library; source provenance is in `native/radae/vendor/PROVENANCE.md`. | `RADE-opus_dnn-COPYING` |
@@ -73,6 +75,8 @@ texts and upstream source links below.
 - miniaudio: <https://github.com/mackron/miniaudio>
 - Steinberg ASIO SDK: <https://www.steinberg.net/developers/asiosdk-open/>
 - codec2: <https://github.com/drowe67/codec2>
+- librtlsdr: <https://gitea.osmocom.org/sdr/rtl-sdr>
+- libusb: <https://github.com/libusb/libusb>
 - RADE composition: <https://github.com/sv1eia/Thetis-RADE>
 - wsprd extract: <https://github.com/pavel-demin/wsprd> (from WSJT-X: <https://sourceforge.net/projects/wsjt/>)
 - LiteDB: <https://github.com/mbdavid/LiteDB>

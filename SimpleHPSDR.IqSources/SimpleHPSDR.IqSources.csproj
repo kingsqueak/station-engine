@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- USB receivers (SDRplay RSP first, RTL-SDR later) as sources of IQ for the engine.
-       The vendor libraries are not shipped: each source loads the one the user installed,
-       and only when it is first used. Nothing here is referenced by the P1/P2 paths. -->
+  <!-- USB receivers (SDRplay RSP, RTL-SDR) as sources of IQ for the engine. SDRplay's API is
+       not shipped: the user installs it. librtlsdr for the Mac and Windows comes from the
+       native CI and sits beside WDSP in SimpleHPSDR.Dsp/runtimes (NATIVE-BUILD.md); Linux uses
+       the system's. Each is loaded only when first used. Nothing here is referenced by the
+       P1/P2 paths. -->
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />

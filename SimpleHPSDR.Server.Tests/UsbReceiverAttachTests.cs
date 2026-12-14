@@ -489,9 +489,13 @@ public sealed class UsbRadioDiscoveryTests : IDisposable
     public async Task TheTestSourceIsListedOnlyWhenAskedFor()
     {
         Assert.Empty((await Run(New(() => [], installed: false))).AdditionalRadios);
-        var radio = Assert.Single((await Run(New(() => [], installed: false, testSource: true))).AdditionalRadios);
-        Assert.Equal("Test", radio.Details!["family"]);
+        // The tone source, and a pretend rtl_tcp server on loopback for the RTL path.
+        var radios = (await Run(New(() => [], installed: false, testSource: true))).AdditionalRadios;
+        Assert.Equal(2, radios.Count);
+        var radio = radios.Single(r => r.Details!["family"] == "Test");
         Assert.Equal("usb:" + ToneIqSource.DefaultSerial, radio.IpAddress);
+        var rtl = radios.Single(r => r.Details!["family"] == SimpleHPSDR.IqSources.Rtl.RtlTcpSource.FamilyName);
+        Assert.StartsWith("usb:127.0.0.1:", rtl.IpAddress);
     }
 }
 

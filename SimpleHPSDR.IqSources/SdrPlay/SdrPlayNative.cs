@@ -135,16 +135,8 @@ internal static unsafe partial class Native
     public const int DuoAmPortHiZ = 1, DuoAmPort50Ohm = 0;
     public const int HwRsp1 = 1, HwRsp2 = 2, HwRspDuo = 3, HwRspDx = 4, HwRsp1b = 6, HwRspDxR2 = 7, HwRsp1a = 255;
 
-    static Native() => NativeLibrary.SetDllImportResolver(typeof(Native).Assembly, Resolve);
-
     // The API is installed by SDRplay's own installer, outside the places .NET looks.
-    private static nint Resolve(string name, Assembly assembly, DllImportSearchPath? path)
-    {
-        if (name != Lib) return 0;
-        foreach (string c in LibraryCandidates())
-            if (NativeLibrary.TryLoad(c, out nint handle)) return handle;
-        return 0;
-    }
+    static Native() => NativeResolver.Add(Lib, LibraryCandidates);
 
     /// <summary>Where SDRplay's installer may have put the API library, most likely first. Bare names
     /// (no folder) are left to the system's own search.</summary>
