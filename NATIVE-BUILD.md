@@ -112,6 +112,15 @@ none). It depends on FFTW and on the plan list in `wisdom.c`, not on the rest
 of WDSP, so it needs replacing only when one of those changes; the workflow
 fails if the committed file no longer holds every plan for the committed FFTW.
 
+## simplersp: built with the engine
+
+`native/simplersp` holds simplersp, the RSP driver that comes with the engine, at the commit named in
+`SOURCE`, and libusb 1.0.30 for macOS and Windows. It isn't committed as a binary: the first build of
+`SimpleHPSDR.IqSources` runs `native/simplersp/build.sh` and puts the library beside the program. It needs a
+C++ compiler, and on Linux `libusb-1.0-0-dev` and `pkg-config`. On Windows run `build.sh` in Git Bash with
+MinGW's gcc before the build. After changing the source (`update.sh` takes a newer simplersp), run `build.sh`
+again. `-p:IncludeSimpleRsp=false` leaves it out; RSPs then need SDRplay's API.
+
 ## librtlsdr in CI: Mac and Windows
 
 The RTL-SDR library is built only by the `Native libraries` workflow, never on

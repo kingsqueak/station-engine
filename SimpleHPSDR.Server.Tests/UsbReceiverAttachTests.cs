@@ -168,6 +168,22 @@ public sealed class UsbReceiverAttachTests : IAsyncLifetime
     }
 
     [Fact]
+    public void TheRspDriverChosenIsKept()
+    {
+        string path = Path.Combine(_dir, "usb-driver.db");
+        using (var store = new UsbReceiverSettingsStore(NullLogger<UsbReceiverSettingsStore>.Instance, path))
+        {
+            Assert.Null(store.RspDriver);
+            store.RspDriver = "simplersp";
+            store.RspDriver = "sdrplay";
+            store.Merge("2001068442", new UsbReceiverSettings { GainStep = 4 });
+        }
+        using var again = new UsbReceiverSettingsStore(NullLogger<UsbReceiverSettingsStore>.Instance, path);
+        Assert.Equal("sdrplay", again.RspDriver);
+        Assert.Equal(4, again.Get("2001068442").GainStep);
+    }
+
+    [Fact]
     public void ReceiverSettingsAreSavedBySerialAndMerged()
     {
         using var store = new UsbReceiverSettingsStore(

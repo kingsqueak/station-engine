@@ -76,7 +76,14 @@ public static class StationEngineHostingExtensions
         services.AddSingleton<FilterPresetStore>();
         services.AddSingleton<PreferredRadioStore>();
         services.AddSingleton<SMeterCalibrationStore>();
-        services.AddSingleton<UsbReceiverSettingsStore>();
+        services.AddSingleton(sp =>
+        {
+            var store = ActivatorUtilities.CreateInstance<UsbReceiverSettingsStore>(sp);
+            // Before any RSP is looked for or opened: both need the store.
+            SimpleHPSDR.IqSources.SdrPlay.RspDrivers.Use(SimpleHPSDR.IqSources.SdrPlay.RspDrivers.For(
+                SimpleHPSDR.IqSources.SdrPlay.RspDrivers.Parse(store.RspDriver)));
+            return store;
+        });
         services.AddSingleton<RigLinkSettingsStore>();
         services.AddSingleton(sp => new PsSettingsStore(
             sp.GetRequiredService<ILogger<PsSettingsStore>>(),

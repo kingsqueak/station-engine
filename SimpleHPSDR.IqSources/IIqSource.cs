@@ -63,6 +63,9 @@ public interface IIqSource : IDisposable
 
     void Start(int sampleRateHz, double centerHz);
     void Stop();
+    /// <summary>Stop in order to start again at once with other settings. The receiver may be kept open meanwhile, which
+    /// makes the gap shorter; <see cref="Stop"/> lets go of it for good.</summary>
+    void StopForRestart() => Stop();
     void Tune(double centerHz);
 
     IReadOnlyList<string> Antennas { get; }

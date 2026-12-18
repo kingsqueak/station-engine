@@ -51,6 +51,7 @@ public sealed class UsbReceiverSettingsStore : IDisposable
 {
     private readonly SimpleHPSDR.Data.SharedLiteDatabase.Lease _dbLease;
     private readonly ILiteCollection<Entry> _entries;
+    private readonly ILiteCollection<Choices> _choices;
     private readonly object _sync = new();
 
     public UsbReceiverSettingsStore(ILogger<UsbReceiverSettingsStore> log, string? dbPathOverride = null)
@@ -62,7 +63,15 @@ public sealed class UsbReceiverSettingsStore : IDisposable
         _dbLease = SimpleHPSDR.Data.SharedLiteDatabase.Acquire(dbPath);
         _entries = _dbLease.Database.GetCollection<Entry>("usb_receivers");
         _entries.EnsureIndex(x => x.Serial, unique: true);
+        _choices = _dbLease.Database.GetCollection<Choices>("usb_receiver_choices");
         log.LogInformation("UsbReceiverSettingsStore initialized at {Path}", dbPath);
+    }
+
+    /// <summary>The RSP driver chosen, for every RSP ("simplersp" or "sdrplay"); null: never chosen.</summary>
+    public string? RspDriver
+    {
+        get { lock (_sync) return _choices.FindById(1)?.RspDriver; }
+        set { lock (_sync) _choices.Upsert(new Choices { Id = 1, RspDriver = value }); }
     }
 
     /// <summary>What was saved for this receiver; all values null when nothing was.</summary>
@@ -140,6 +149,13 @@ public sealed class UsbReceiverSettingsStore : IDisposable
     private static string Key(string serial) => serial.Trim().ToUpperInvariant();
 
     public void Dispose() => _dbLease.Dispose();
+
+    /// <summary>Choices that are not one receiver's. There is one of these.</summary>
+    public sealed class Choices
+    {
+        public int Id { get; set; }
+        public string? RspDriver { get; set; }
+    }
 
     public sealed class Entry
     {

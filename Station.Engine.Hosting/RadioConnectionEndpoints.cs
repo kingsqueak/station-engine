@@ -25,6 +25,7 @@ internal sealed record UsbConnectRequest(
     bool? ZeroIf = null,
     // The antenna socket, as the receiver names it ("Antenna C") or its letter. Omitted: as last saved, else the receiver's first.
     string? Antenna = null);
+internal sealed record RspDriverRequest(string? Driver);
 internal sealed record UsbForgetRequest(string? Serial, string? Family = null);
 internal sealed record P1ConnectionIdentity(P1Radio? Probe, HpsdrBoardKind BoardKind);
 internal enum P2TakeoverPreflight
@@ -499,6 +500,23 @@ public static class RadioConnectionEndpoints
         // Whether USB receivers are looked for, and what stands in the way when none is listed.
         endpoints.MapGet("/api/radios/usb", (IRadioDiscoveryExtension extension) =>
             Results.Ok((extension as UsbRadioDiscoveryExtension)?.Status() ?? UsbDiscoveryStatus.Off));
+
+        // The RSP driver, for every RSP: "simplersp" or "sdrplay". Kept, and used from the next look for radios on.
+        endpoints.MapPost("/api/radios/usb/driver", async (RspDriverRequest req, UsbReceiverSettingsStore usbSettings,
+            DspPipelineService dsp, IRadioDiscoveryExtension extension, HttpContext ctx) =>
+        {
+            if (SimpleHPSDR.IqSources.SdrPlay.RspDrivers.Parse(req.Driver) is not { } driver)
+                return Results.BadRequest(new { error = "driver is \"simplersp\" or \"sdrplay\"." });
+            if (SimpleHPSDR.IqSources.SdrPlay.RspDrivers.For(driver) != driver)
+                return Results.Conflict(new { error = "simplersp is not part of this build." });
+            if (dsp.ActiveIqSource is SimpleHPSDR.IqSources.SdrPlay.SdrPlaySource)
+                return Results.Conflict(new { error = "Disconnect the receiver first, then change its driver." });
+            usbSettings.RspDriver = SimpleHPSDR.IqSources.SdrPlay.RspDrivers.Id(driver);
+            log.LogInformation("api.radios.usb.driver {Driver}", usbSettings.RspDriver);
+            try { await dsp.ChangeRspDriverAsync(driver, ctx.RequestAborted).ConfigureAwait(false); }
+            catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
+            return Results.Ok((extension as UsbRadioDiscoveryExtension)?.Status() ?? UsbDiscoveryStatus.Off);
+        });
 
         // Forget a receiver and its saved settings: for an rtl_tcp server, it is no longer listed.
         endpoints.MapPost("/api/radios/usb/forget", (UsbForgetRequest req, UsbReceiverSettingsStore usbSettings, DspPipelineService dsp) =>

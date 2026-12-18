@@ -1,0 +1,17 @@
+simplersp (a driver for SDRplay RSP receivers), with libmirisdr in it
+https://github.com/kingsqueak/simplersp
+
+libmirisdr, the part that works the hardware:
+Copyright (C) 2012 by Steve Markgraf <steve@steve-m.de>
+Copyright (C) 2012 by Dimitri Stolnikov <horiz0n@gmx.net>
+Copyright (C) 2012 by Kyle Keen <keenerd@gmail.com>
+Copyright (C) 2013 by Miroslav Slugen <thunder.m@email.cz>
+Copyright (C) 2014, Youssef Touil <youssef@airspy.com>
+Copyright (C) 2025 by Peter Hackenberg
+Copyright (C) 2026 by Bertold Van den Bergh <vandenbergh@bertold.org>
+and the other libmirisdr contributors named in its source.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 2 of the License, or (at your option) any later
+version. The text is in LICENSE.GPL-2.0; the source is in native/simplersp.

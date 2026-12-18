@@ -26,6 +26,7 @@
 //     lowif                     low IF's own rates, not resampled: 2000,1000,500,250
 //                               ("all" then means 2000,1000,500,250); against zero IF for the centre spike
 //     notch                     the MW/FM notch on
+//     simplersp | sdrplay       the RSP driver (otherwise the one the engine uses when none is chosen)
 //     stall                     after 20 s act as a jammed USB pipe: the watchdog should restart the radio
 //     iq=<file>                 keep the last rate's samples as raw interleaved 32-bit float I/Q (large)
 //
@@ -50,7 +51,7 @@ CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
 string? Opt(string name) => args.FirstOrDefault(a => a.StartsWith(name + "="))?[(name.Length + 1)..];
 bool Flag(string name) => args.Contains(name);
-string[] words = args.Where(a => !a.Contains('=') && a is not ("vendoragc" or "narrow" or "notch" or "stall" or "lowif" or "zeroif" or "rtl")).ToArray();
+string[] words = args.Where(a => !a.Contains('=') && a is not ("vendoragc" or "narrow" or "notch" or "stall" or "lowif" or "zeroif" or "rtl" or "simplersp" or "sdrplay")).ToArray();
 bool rtlUsb = Flag("rtl"), rtlTcp = Opt("tcp") is not null;
 
 if (words.Length == 0 || words[0] is "-h" or "--help" or "help")
@@ -63,9 +64,12 @@ if (words.Length == 0 || words[0] is "-h" or "--help" or "help")
 
 if (rtlUsb || rtlTcp) return RtlBench.Run(words, Opt, rtlTcp);
 
-if (!SdrPlaySource.ApiLooksInstalled())
+// The driver: simplersp or SDRplay's API; otherwise the one the engine would use.
+if (Flag("simplersp")) RspDrivers.Use(RspDriver.SimpleRsp);
+if (Flag("sdrplay")) RspDrivers.Use(RspDriver.SdrPlayApi);
+if (!SdrPlaySource.DriverLooksInstalled())
 {
-    Console.Error.WriteLine("The SDRplay API does not look installed here (no library file where its installer puts it).");
+    Console.Error.WriteLine($"The RSP driver {RspDrivers.Id(RspDrivers.Current)} is not here (no library file).");
     return 1;
 }
 

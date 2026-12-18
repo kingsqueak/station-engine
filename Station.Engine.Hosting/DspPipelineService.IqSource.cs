@@ -66,6 +66,19 @@ public partial class DspPipelineService
     /// Returning null falls through to the real one.</summary>
     internal void SetIqSourceFactoryForTest(Func<string, IIqSource?>? factory) => _iqSourceFactoryForTest = factory;
 
+    /// <summary>Change the RSP driver. Refused while an RSP is connected; another radio may be.</summary>
+    /// <exception cref="InvalidOperationException">An RSP is connected, or the driver in use does not let go.</exception>
+    internal async Task ChangeRspDriverAsync(RspDriver driver, CancellationToken ct)
+    {
+        await _radio.RadioLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_iqSource is SdrPlaySource) throw new InvalidOperationException("Disconnect the receiver first, then change its driver.");
+            await Task.Run(() => RspDrivers.Use(driver), CancellationToken.None).ConfigureAwait(false);
+        }
+        finally { _radio.RadioLifecycleGate.Release(); }
+    }
+
     private IIqSource CreateIqSource(string family)
     {
         if (_iqSourceFactoryForTest?.Invoke(family) is { } made) return made;
@@ -360,7 +373,7 @@ public partial class DspPipelineService
             rateHz = RadioService.ResolveIqSourceSampleRateHz(rateHz);
             if (source.IsRunning && source.SampleRateHz == rateHz && Volatile.Read(ref _sampleRateHz) == rateHz) return;
             StopIqSourceFlow(source);
-            await Task.Run(source.Stop).ConfigureAwait(false);
+            await Task.Run(source.StopForRestart).ConfigureAwait(false);
 
             // On the DSP thread, which is the timer now that the sink is stopped. If the service
             // is not running (tests), nothing drains the queue: do it here after a short wait.
@@ -474,7 +487,7 @@ public partial class DspPipelineService
     {
         int rateHz = Volatile.Read(ref _sampleRateHz);
         StopIqSourceFlow(source);
-        await Task.Run(source.Stop).ConfigureAwait(false);
+        await Task.Run(source.StopForRestart).ConfigureAwait(false);
         changeWhileStopped();
         long centreHz = _radio.ToHardwareFrequencyHz(_radio.Snapshot().RadioLoHz);
         try

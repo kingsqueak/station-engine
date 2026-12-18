@@ -55,6 +55,12 @@ public sealed unsafe class SdrPlaySource : IIqSource
     /// </summary>
     public static IReadOnlyList<IqRadioInfo> ListRadios()
     {
+        // The driver is not changed (ChangeDriver) while it is being asked.
+        lock (ApiLock) return ListRadiosLocked();
+    }
+
+    private static IReadOnlyList<IqRadioInfo> ListRadiosLocked()
+    {
         EnsureApi();
         var devices = stackalloc DeviceT[16];
         uint count = 0;
@@ -76,6 +82,9 @@ public sealed unsafe class SdrPlaySource : IIqSource
 
     /// <summary>Whether SDRplay's API looks installed here (a file check; nothing is loaded).</summary>
     public static bool ApiLooksInstalled() => Native.LooksInstalled();
+
+    /// <summary>Whether the RSP driver in use is on this computer (a file check; nothing is loaded).</summary>
+    public static bool DriverLooksInstalled() => RspDrivers.Current == RspDriver.SimpleRsp ? RspDrivers.HasSimpleRsp : Native.LooksInstalled();
 
     public string Family => FamilyName;
 
@@ -316,7 +325,13 @@ public sealed unsafe class SdrPlaySource : IIqSource
     public void Start(int sampleRateHz, double centerHz)
     {
         _wanted = true;
-        try { StartRadio(sampleRateHz, centerHz); }
+        bool held = _held;
+        try
+        {
+            try { StartRadio(sampleRateHz, centerHz); }
+            // Kept open and gone since, or not starting again: open it afresh.
+            catch (InvalidOperationException) when (held) { StartRadio(sampleRateHz, centerHz); }
+        }
         catch
         {
             _wanted = false;
@@ -357,8 +372,11 @@ public sealed unsafe class SdrPlaySource : IIqSource
 
             var devices = stackalloc DeviceT[16];
             uint count = 0;
-            Native.LockDeviceApi();
-            try
+            bool held = _held;
+            _held = false;
+            if (held && Serial is { Length: > 0 } same && Radio?.Serial != same) { Release(); held = false; }
+            if (!held) Native.LockDeviceApi();
+            if (!held) try
             {
                 Check(Native.GetDevices(devices, &count, 16), "list the radios");
                 int pick = -1;
@@ -473,14 +491,29 @@ public sealed unsafe class SdrPlaySource : IIqSource
         StopRadio();
     }
 
-    private void StopRadio()
+    /// <summary>The radio is stopped but still selected, for the start that follows (<see cref="StopForRestart"/>).</summary>
+    private bool _held;
+
+    // simplersp hands a radio it lets go of back to SDRplay's software, and then has to load its firmware again: two
+    // seconds or more at every change of rate. An RSPduo is selected afresh, as its tuner may change.
+    public void StopForRestart()
+    {
+        _wanted = false;
+        StopRadio(hold: RspDrivers.Current == RspDriver.SimpleRsp && !IsDuo);
+    }
+
+    private void StopRadio(bool hold = false)
     {
         lock (_lifecycle)
         {
             Timer? timer;
             lock (_gate)
             {
-                if (!_running) return;
+                if (!_running)
+                {
+                    if (_held && !hold) { _held = false; Release(); }
+                    return;
+                }
                 _running = false;
                 timer = _housekeeping;
                 _housekeeping = null;
@@ -491,7 +524,8 @@ public sealed unsafe class SdrPlaySource : IIqSource
             var err = Native.Uninit(_device.Dev);
             lock (_gate)
             {
-                Release();
+                _held = hold && err == Err.Success;
+                if (!_held) Release();
                 _params = null;
                 // If the API would not stop, a callback may still arrive: leave it a live handle
                 // to find (a small leak) rather than a freed one.
@@ -516,15 +550,25 @@ public sealed unsafe class SdrPlaySource : IIqSource
         {
             if (_apiOpen) return;
             Err err;
-            try { err = Native.Open(); }
+            bool simple = RspDrivers.Current == RspDriver.SimpleRsp;
+            try
+            {
+                if (simple) RspDrivers.HandBackOnClose();
+                Native.Bind();
+                err = Native.Open();
+            }
             catch (DllNotFoundException)
             {
-                throw new InvalidOperationException(
-                    "The SDRplay API is not installed. Download and install it from sdrplay.com/api, then start again.");
+                throw new InvalidOperationException(simple
+                    ? "The simplersp driver could not be loaded. Choose the SDRplay API as the RSP driver, or install the program again."
+                    : "The SDRplay API is not installed. Download and install it from sdrplay.com/api, then start again.");
             }
+            if (err != Err.Success && simple)
+                throw new InvalidOperationException($"The simplersp driver did not start ({Native.ErrorText(err)}). Start the program again.");
             if (err != Err.Success)
                 throw new InvalidOperationException(
-                    $"The SDRplay API service is not answering ({Native.ErrorText(err)}). Restart the service or the computer.");
+                    $"The SDRplay API service is not answering ({Native.ErrorText(err)}). Restart the service or the computer"
+                    + (RspDrivers.HasSimpleRsp ? ", or choose simplersp as the RSP driver." : "."));
             float version = 0;
             Native.ApiVersion(&version);
             if (version < 3.07f)
@@ -533,8 +577,29 @@ public sealed unsafe class SdrPlaySource : IIqSource
                 throw new InvalidOperationException($"SDRplay API {version:F2} is too old; version 3.07 or later is needed.");
             }
             _apiOpen = true;
-            AppDomain.CurrentDomain.ProcessExit += (_, _) => Native.Close();
+            if (_closesAtExit) return;
+            _closesAtExit = true;
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => { if (_apiOpen) Native.Close(); };
         }
+    }
+
+    private static bool _closesAtExit;
+
+    /// <summary>Close the driver in use, if it is open, and have <paramref name="change"/> choose the one loaded from now on.
+    /// Only while no RSP is in use (see <see cref="RspDrivers.Use"/>).</summary>
+    internal static void ChangeDriver(Action change)
+    {
+        // SDRplay's service can hang, and a call into it then holds the lock: that must not hang the caller as well.
+        if (!Monitor.TryEnter(ApiLock, TimeSpan.FromSeconds(3)))
+            throw new InvalidOperationException("The RSP driver in use is not answering. The change takes effect when the program is next started.");
+        try
+        {
+            if (_apiOpen) Native.Close();
+            _apiOpen = false;
+            Native.Unbind();
+            change();
+        }
+        finally { Monitor.Exit(ApiLock); }
     }
 
     // ---- controls -------------------------------------------------------------------------

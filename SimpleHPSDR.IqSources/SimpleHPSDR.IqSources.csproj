@@ -2,7 +2,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!-- USB receivers (SDRplay RSP, RTL-SDR) as sources of IQ for the engine. SDRplay's API is
-       not shipped: the user installs it. librtlsdr for the Mac and Windows comes from the
+       not shipped: the user installs it. simplersp, the other RSP driver, is (below). librtlsdr for the Mac and Windows comes from the
        native CI and sits beside WDSP in SimpleHPSDR.Dsp/runtimes (NATIVE-BUILD.md); Linux uses
        the system's. Each is loaded only when first used. Nothing here is referenced by the
        P1/P2 paths. -->
@@ -24,5 +24,22 @@
     <!-- LibraryImport and the API's structures: unsafe code. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+
+  <!-- simplersp, an RSP driver that comes with the engine (native/simplersp): its library is built by the first build and
+       put beside the program. -p:IncludeSimpleRsp=false leaves it out, and RSPs are then worked through SDRplay's API only.
+       On Windows run native/simplersp/build.sh in Git Bash first; without it the build goes on without the driver. -->
+  <PropertyGroup>
+    <IncludeSimpleRsp Condition="'$(IncludeSimpleRsp)' == ''">true</IncludeSimpleRsp>
+    <SimpleRspLibName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libsimplersp.dylib</SimpleRspLibName>
+    <SimpleRspLibName Condition="$([MSBuild]::IsOSPlatform('Linux'))">libsimplersp.so</SimpleRspLibName>
+    <SimpleRspLibName Condition="$([MSBuild]::IsOSPlatform('Windows'))">simplersp.dll</SimpleRspLibName>
+    <SimpleRspLibPath>$(MSBuildThisFileDirectory)../native/simplersp/out/$(SimpleRspLibName)</SimpleRspLibPath>
+  </PropertyGroup>
+  <Target Name="BuildSimpleRspLib" BeforeTargets="BeforeBuild" Condition="'$(IncludeSimpleRsp)' == 'true' And !Exists('$(SimpleRspLibPath)') And !$([MSBuild]::IsOSPlatform('Windows'))">
+    <Exec Command="sh &quot;$(MSBuildThisFileDirectory)../native/simplersp/build.sh&quot;" />
+  </Target>
+  <ItemGroup Condition="'$(IncludeSimpleRsp)' == 'true'">
+    <None Include="$(SimpleRspLibPath)" Link="$(SimpleRspLibName)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('$(SimpleRspLibPath)') Or !$([MSBuild]::IsOSPlatform('Windows'))" />
+  </ItemGroup>
 
 </Project>

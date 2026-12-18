@@ -12,7 +12,7 @@ namespace SimpleHPSDR.Server;
 
 /// <summary>What GET /api/radios/usb says.</summary>
 /// <param name="Enabled">USB receivers are looked for (UsbReceivers:Enabled).</param>
-/// <param name="SdrPlayInstalled">SDRplay's API library is on this computer.</param>
+/// <param name="SdrPlayInstalled">The RSP driver in use is on this computer: simplersp, or SDRplay's API library.</param>
 /// <param name="Error">Why the last look for SDRplay receivers found nothing it could ask (the service not answering), or null.</param>
 /// <param name="Radios">What the last look found.</param>
 public sealed record UsbDiscoveryStatus(bool Enabled, bool SdrPlayInstalled, string? Error, IReadOnlyList<RadioInfo> Radios)
@@ -21,6 +21,12 @@ public sealed record UsbDiscoveryStatus(bool Enabled, bool SdrPlayInstalled, str
     public bool RtlSdrInstalled { get; init; }
     /// <summary>Why the last look for RTL-SDR dongles failed, or null.</summary>
     public string? RtlError { get; init; }
+    /// <summary>The RSP driver in use: "simplersp" or "sdrplay".</summary>
+    public string RspDriver { get; init; } = RspDrivers.Id(RspDrivers.Current);
+    /// <summary>The RSP drivers there are to choose from.</summary>
+    public IReadOnlyList<string> RspDriverChoices { get; init; } = RspDrivers.HasSimpleRsp
+        ? [RspDrivers.Id(IqSources.SdrPlay.RspDriver.SdrPlayApi), RspDrivers.Id(IqSources.SdrPlay.RspDriver.SimpleRsp)]
+        : [RspDrivers.Id(IqSources.SdrPlay.RspDriver.SdrPlayApi)];
 
     public static UsbDiscoveryStatus Off { get; } = new(false, false, null, []);
 }
@@ -55,7 +61,7 @@ public sealed class UsbRadioDiscoveryExtension : IRadioDiscoveryExtension
         : this(dsp, log,
             enabled: configuration.GetValue("UsbReceivers:Enabled", true),
             testSource: configuration.GetValue("UsbReceivers:TestSource", false),
-            SdrPlaySource.ListRadios, SdrPlaySource.ApiLooksInstalled,
+            SdrPlaySource.ListRadios, SdrPlaySource.DriverLooksInstalled,
             RtlSdrSource.ListRadios, RtlSdrSource.LibraryLooksInstalled,
             () => settings.Known(RtlTcpSource.FamilyName))
     {
@@ -71,7 +77,7 @@ public sealed class UsbRadioDiscoveryExtension : IRadioDiscoveryExtension
         _log = log;
         _enabled = enabled;
         _testSource = testSource;
-        _sdrPlay = new VendorLook(listSdrPlay, sdrPlayInstalled, "SDRplay's service did not answer in time.");
+        _sdrPlay = new VendorLook(listSdrPlay, sdrPlayInstalled, "The RSP driver did not answer in time.");
         _rtl = new VendorLook(listRtl ?? (() => []), rtlInstalled ?? (() => false), "librtlsdr did not answer in time.");
         _knownRtlTcp = knownRtlTcp ?? (() => []);
     }

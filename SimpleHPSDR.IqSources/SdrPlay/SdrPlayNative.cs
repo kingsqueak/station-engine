@@ -125,9 +125,8 @@ internal unsafe struct CallbackFnsT
     public delegate* unmanaged[Cdecl]<EventId, int, void*, void*, void> Event;
 }
 
-internal static unsafe partial class Native
+internal static unsafe class Native
 {
-    private const string Lib = "sdrplay_api";
     public const int TunerA = 1, TunerB = 2;
     /// <summary>sdrplay_api_RspDuoModeT: from GetDevices a bit field of the modes free; set to one before SelectDevice.</summary>
     public const int DuoSingleTuner = 1, DuoDualTuner = 2, DuoMaster = 4, DuoSlave = 8;
@@ -135,8 +134,9 @@ internal static unsafe partial class Native
     public const int DuoAmPortHiZ = 1, DuoAmPort50Ohm = 0;
     public const int HwRsp1 = 1, HwRsp2 = 2, HwRspDuo = 3, HwRspDx = 4, HwRsp1b = 6, HwRspDxR2 = 7, HwRsp1a = 255;
 
-    // The API is installed by SDRplay's own installer, outside the places .NET looks.
-    static Native() => NativeResolver.Add(Lib, LibraryCandidates);
+    // Only the driver chosen is looked for: the other would not be noticed for what it is.
+    private static IEnumerable<string> Candidates() =>
+        RspDrivers.Current == RspDriver.SimpleRsp ? RspDrivers.SimpleRspCandidates() : LibraryCandidates();
 
     /// <summary>Where SDRplay's installer may have put the API library, most likely first. Bare names
     /// (no folder) are left to the system's own search.</summary>
@@ -200,19 +200,65 @@ internal static unsafe partial class Native
             yield return Path.Combine(dir, "libsdrplay_api.so.3");
     }
 
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_Open")] public static partial Err Open();
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_Close")] public static partial Err Close();
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_ApiVersion")] public static partial Err ApiVersion(float* version);
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_LockDeviceApi")] public static partial Err LockDeviceApi();
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_UnlockDeviceApi")] public static partial Err UnlockDeviceApi();
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_GetDevices")] public static partial Err GetDevices(DeviceT* devices, uint* count, uint max);
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_SelectDevice")] public static partial Err SelectDevice(DeviceT* device);
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_ReleaseDevice")] public static partial Err ReleaseDevice(DeviceT* device);
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_GetErrorString")] public static partial byte* GetErrorString(Err err);
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_GetDeviceParams")] public static partial Err GetDeviceParams(nint dev, DeviceParamsT** deviceParams);
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_Init")] public static partial Err Init(nint dev, CallbackFnsT* callbacks, void* context);
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_Uninit")] public static partial Err Uninit(nint dev);
-    [LibraryImport(Lib, EntryPoint = "sdrplay_api_Update")] public static partial Err UpdateDevice(nint dev, int tuner, Update reason, UpdateExt1 ext1);
+    // Bound by hand, not with LibraryImport, whose functions stay bound to the first library loaded: here the driver can
+    // be changed (RspDrivers.Use). A library once loaded stays loaded.
+    private static delegate* unmanaged[Cdecl]<Err> _open;
+    private static delegate* unmanaged[Cdecl]<Err> _close;
+    private static delegate* unmanaged[Cdecl]<float*, Err> _apiVersion;
+    private static delegate* unmanaged[Cdecl]<Err> _lockDeviceApi;
+    private static delegate* unmanaged[Cdecl]<Err> _unlockDeviceApi;
+    private static delegate* unmanaged[Cdecl]<DeviceT*, uint*, uint, Err> _getDevices;
+    private static delegate* unmanaged[Cdecl]<DeviceT*, Err> _selectDevice;
+    private static delegate* unmanaged[Cdecl]<DeviceT*, Err> _releaseDevice;
+    private static delegate* unmanaged[Cdecl]<Err, byte*> _getErrorString;
+    private static delegate* unmanaged[Cdecl]<nint, DeviceParamsT**, Err> _getDeviceParams;
+    private static delegate* unmanaged[Cdecl]<nint, CallbackFnsT*, void*, Err> _init;
+    private static delegate* unmanaged[Cdecl]<nint, Err> _uninit;
+    private static delegate* unmanaged[Cdecl]<nint, int, Update, UpdateExt1, Err> _updateDevice;
+    private static bool _bound;
+
+    /// <summary>Load the driver chosen and find its functions, unless that is done.</summary>
+    /// <exception cref="DllNotFoundException">It is not on this computer.</exception>
+    /// <exception cref="EntryPointNotFoundException">It lacks a function.</exception>
+    public static void Bind()
+    {
+        if (_bound) return;
+        nint lib = 0;
+        foreach (string c in Candidates())
+            if (NativeLibrary.TryLoad(c, typeof(Native).Assembly, null, out lib)) break;
+        if (lib == 0) throw new DllNotFoundException(RspDrivers.Id(RspDrivers.Current));
+        _open = (delegate* unmanaged[Cdecl]<Err>)NativeLibrary.GetExport(lib, "sdrplay_api_Open");
+        _close = (delegate* unmanaged[Cdecl]<Err>)NativeLibrary.GetExport(lib, "sdrplay_api_Close");
+        _apiVersion = (delegate* unmanaged[Cdecl]<float*, Err>)NativeLibrary.GetExport(lib, "sdrplay_api_ApiVersion");
+        _lockDeviceApi = (delegate* unmanaged[Cdecl]<Err>)NativeLibrary.GetExport(lib, "sdrplay_api_LockDeviceApi");
+        _unlockDeviceApi = (delegate* unmanaged[Cdecl]<Err>)NativeLibrary.GetExport(lib, "sdrplay_api_UnlockDeviceApi");
+        _getDevices = (delegate* unmanaged[Cdecl]<DeviceT*, uint*, uint, Err>)NativeLibrary.GetExport(lib, "sdrplay_api_GetDevices");
+        _selectDevice = (delegate* unmanaged[Cdecl]<DeviceT*, Err>)NativeLibrary.GetExport(lib, "sdrplay_api_SelectDevice");
+        _releaseDevice = (delegate* unmanaged[Cdecl]<DeviceT*, Err>)NativeLibrary.GetExport(lib, "sdrplay_api_ReleaseDevice");
+        _getErrorString = (delegate* unmanaged[Cdecl]<Err, byte*>)NativeLibrary.GetExport(lib, "sdrplay_api_GetErrorString");
+        _getDeviceParams = (delegate* unmanaged[Cdecl]<nint, DeviceParamsT**, Err>)NativeLibrary.GetExport(lib, "sdrplay_api_GetDeviceParams");
+        _init = (delegate* unmanaged[Cdecl]<nint, CallbackFnsT*, void*, Err>)NativeLibrary.GetExport(lib, "sdrplay_api_Init");
+        _uninit = (delegate* unmanaged[Cdecl]<nint, Err>)NativeLibrary.GetExport(lib, "sdrplay_api_Uninit");
+        _updateDevice = (delegate* unmanaged[Cdecl]<nint, int, Update, UpdateExt1, Err>)NativeLibrary.GetExport(lib, "sdrplay_api_Update");
+        _bound = true;
+    }
+
+    /// <summary>The next <see cref="Bind"/> loads the driver chosen by then.</summary>
+    public static void Unbind() => _bound = false;
+
+    public static Err Open() => _open();
+    public static Err Close() => _close();
+    public static Err ApiVersion(float* version) => _apiVersion(version);
+    public static Err LockDeviceApi() => _lockDeviceApi();
+    public static Err UnlockDeviceApi() => _unlockDeviceApi();
+    public static Err GetDevices(DeviceT* devices, uint* count, uint max) => _getDevices(devices, count, max);
+    public static Err SelectDevice(DeviceT* device) => _selectDevice(device);
+    public static Err ReleaseDevice(DeviceT* device) => _releaseDevice(device);
+    public static byte* GetErrorString(Err err) => _getErrorString(err);
+    public static Err GetDeviceParams(nint dev, DeviceParamsT** deviceParams) => _getDeviceParams(dev, deviceParams);
+    public static Err Init(nint dev, CallbackFnsT* callbacks, void* context) => _init(dev, callbacks, context);
+    public static Err Uninit(nint dev) => _uninit(dev);
+    public static Err UpdateDevice(nint dev, int tuner, Update reason, UpdateExt1 ext1) => _updateDevice(dev, tuner, reason, ext1);
 
     public static string ErrorText(Err err)
     {
