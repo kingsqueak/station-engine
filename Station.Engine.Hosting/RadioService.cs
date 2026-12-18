@@ -2154,12 +2154,17 @@ public sealed partial class RadioService : IDisposable
         if (ReceiveOnly) return Math.Clamp(rfHz, 0L, StationReceiveOnlyPolicy.MaximumFrequencyHz);
         var settings = ActiveTransverterSettings();
         if (!settings.Enabled)
-            return Math.Clamp(rfHz, 0L, TransverterFrequencyConverter.MaximumRadioFrequencyHz);
+            return Math.Clamp(rfHz, 0L, TuningMaximumHz);
         TransverterBandDto? band = null;
         if (TransverterFrequencyConverter.TryResolveBandByRfHz(rfHz, settings, out var byRange))
             band = byRange;
         else if (rfHz <= TransverterFrequencyConverter.MaximumRadioFrequencyHz)
             return Math.Max(0, rfHz);
+        else if (_iqActive)
+        {
+            band = TransverterBandNear(rfHz, settings);
+            if (band is null) return Math.Min(rfHz, TuningMaximumHz);
+        }
         else if (TransverterFrequencyConverter.TryResolveActiveBand(settings, out var active))
             band = active;
         if (band is null) return 0;
@@ -2192,15 +2197,16 @@ public sealed partial class RadioService : IDisposable
         if (settings.Enabled
             && TransverterFrequencyConverter.TryResolveBandByRfHz(hz, settings, out _))
             return true;
-        return hz <= TransverterFrequencyConverter.MaximumRadioFrequencyHz;
+        return hz <= TuningMaximumHz;
     }
 
     internal long ClampTuningFrequency(long hz)
     {
         if (ReceiveOnly) return Math.Clamp(hz, 0L, StationReceiveOnlyPolicy.MaximumFrequencyHz);
         var settings = ActiveTransverterSettings();
-        if (!settings.Enabled || hz <= TransverterFrequencyConverter.MaximumRadioFrequencyHz)
-            return Math.Clamp(hz, 0L, TransverterFrequencyConverter.MaximumRadioFrequencyHz);
+        long maximumHz = TuningMaximumHz;
+        if (!settings.Enabled || hz <= maximumHz)
+            return Math.Clamp(hz, 0L, maximumHz);
         if (TransverterFrequencyConverter.TryResolveBandByRfHz(hz, settings, out _))
             return hz;
         if (TransverterFrequencyConverter.TryResolveActiveBand(settings, out var active))
@@ -3022,6 +3028,9 @@ public sealed partial class RadioService : IDisposable
             sampleRate = _state.SampleRate;
             dialOffset = paCalibrationOwner ? 0 : DialOffsetHzUnderLock();
         }
+        // Where the dial goes back to when a USB receiver is disconnected above 60 MHz.
+        if (_iqActive && IsReceiverOnlyDial(clamped) && !IsReceiverOnlyDial(previous))
+            Volatile.Write(ref _hfDialHz, previous);
 
         // CTUN: dial roams, NCO frozen — as long as the tuned signal stays
         // inside the captured IQ window (±IF capacity). A panadapter click
@@ -8286,6 +8295,8 @@ public sealed partial class RadioService : IDisposable
             physicalBaselines = (int[])_physicalAttenBaselineDb.Clone();
         }
 
+        // Not a dial only the USB receiver in use can be on: the next radio may be another.
+        if (_iqActive) snap = WithHfDial(snap);
         var rx2Snap = snap.Rx2();
         var rxLeveler = snap.RxLeveler ?? new RxLevelerConfig();
         // CW edges go to disk at the 600 Hz reference pitch (CwPitchFilters).

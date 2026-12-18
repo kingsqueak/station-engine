@@ -161,7 +161,8 @@ public partial class DspPipelineService
                 _psResyncRequired = true;
                 _appliedTxMonitorEnabled = false;
                 _radio.MarkIqSourceConnected(
-                    RadioService.IqSourceEndpointPrefix + (source.Radio?.Serial ?? serial), rateHz, source.Description);
+                    RadioService.IqSourceEndpointPrefix + (source.Radio?.Serial ?? serial), rateHz, source.Description,
+                    (long)source.MaxFrequencyHz);
                 // The operator may have tuned while the radio was opening.
                 PushIqSourceCentre(_radio.ToHardwareFrequencyHz(_radio.Snapshot().RadioLoHz));
                 return rateHz;

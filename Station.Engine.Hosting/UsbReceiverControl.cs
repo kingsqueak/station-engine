@@ -62,6 +62,8 @@ public sealed record UsbReceiverStatus
     public IReadOnlyList<double> GainStepsDb { get; init; } = [];
     /// <summary>A line about the receiver's front end now ("R820T tuner", "HF by direct sampling: no gain control"), or null.</summary>
     public string? Note { get; init; }
+    /// <summary>The highest frequency it tunes to: the dial's limit while it is the radio.</summary>
+    public long MaxFrequencyHz { get; init; }
 }
 
 /// <summary>Puts a USB receiver's settings on its source and reads them back.</summary>
@@ -137,6 +139,7 @@ internal static class UsbReceiverControl
             GainName = rtl is null ? "LNA" : "Gain",
             GainStepsDb = rtl?.GainStepsDb ?? [],
             Note = rtl is null ? null : RtlNote(rtl),
+            MaxFrequencyHz = (long)source.MaxFrequencyHz,
         };
     }
 

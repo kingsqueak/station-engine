@@ -291,6 +291,7 @@ public sealed class TciServer : IHostedService, IDisposable
     private int _lastBroadcastAttenDb = int.MinValue;
     private StateDto? _lastBroadcastState;
     private FrequencyBroadcast? _lastFrequencyBroadcast;
+    private long _lastMaximumHz = TransverterFrequencyConverter.MaximumRadioFrequencyHz;
     private readonly object _broadcastDiffSync = new();
 
     // Snapshot of the frequency frames last pushed to TCI clients. RadioService
@@ -327,7 +328,10 @@ public sealed class TciServer : IHostedService, IDisposable
             _lastBroadcastState = state;
         }
 
-        BroadcastFrequencyState(state, includeVfoLimits: false);
+        // A USB receiver came or went: its range is wider than the HPSDR radios'.
+        long maximumHz = _radio.TuningMaximumHz;
+        BroadcastFrequencyState(state,
+            includeVfoLimits: Interlocked.Exchange(ref _lastMaximumHz, maximumHz) != maximumHz);
 
         // Mode and filter are less frequent — send immediately
         string tciMode = TciProtocol.ModeToTci(state.Mode);
@@ -417,7 +421,7 @@ public sealed class TciServer : IHostedService, IDisposable
         if (includeVfoLimits)
         {
             long minimumVfoHz = TransverterFrequencyConverter.MinimumRadioFrequencyHz;
-            long maximumVfoHz = TransverterFrequencyConverter.MaximumRadioFrequencyHz;
+            long maximumVfoHz = _radio.TuningMaximumHz;
             if (transverter.Enabled
                 && TransverterFrequencyConverter.TryResolveActiveBand(transverter, out var activeBand))
             {

@@ -297,6 +297,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
 
     public string Description { get; private set; } = "SDRplay RSP";
     public double CenterHz { get; private set; }
+    public double MaxFrequencyHz => MaxRfHz;
     public bool IsRunning => _running;
     public event IqBlockHandler? Samples;
     public event Action<string>? Failed;

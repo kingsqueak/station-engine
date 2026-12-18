@@ -188,11 +188,11 @@ public static class ReceiverControlEndpoints
                 });
             }
 
-            if (req.CenterHz is < 0 or > 60_000_000)
+            if (req.CenterHz is { } centre && (centre < 0 || centre > radio.TuningMaximumHz))
             {
                 return Results.BadRequest(new
                 {
-                    error = $"zoom center must be in [0,60000000] Hz; got {req.CenterHz}",
+                    error = $"zoom center must be in [0,{radio.TuningMaximumHz}] Hz; got {req.CenterHz}",
                 });
             }
 

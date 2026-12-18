@@ -168,6 +168,7 @@ public abstract class RtlSourceBase : IIqSource
     public IReadOnlyList<int> SampleRates => Rates;
     public int SampleRateHz { get; private set; }
     public double CenterHz { get { lock (_ctl) return _center; } }
+    public double MaxFrequencyHz => TunerMaxHz;
     public bool IsRunning => _running;
 
     public event IqBlockHandler? Samples;

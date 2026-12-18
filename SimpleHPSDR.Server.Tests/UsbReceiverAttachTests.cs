@@ -213,6 +213,69 @@ public sealed class UsbReceiverAttachTests : IAsyncLifetime
         Assert.True(await Eventually(() => (long)Tone.CenterHz == moved), $"receiver at {Tone.CenterHz}, radio at {moved}");
     }
 
+    [Fact]
+    public async Task TheDialGoesAsHighAsTheReceiver()
+    {
+        Assert.False(_radio.IsExternalFrequencyAvailable(146_520_000));      // no receiver: 60 MHz
+        Assert.Equal(60_000_000, _radio.SetVfo(146_520_000).VfoHz);
+        _radio.SetVfo(7_100_000);
+        await Connect(192_000);
+        Assert.True(_radio.IsExternalFrequencyAvailable(1_296_100_000));
+        foreach (long hz in new[] { 146_520_000L, 446_000_000, 1_296_100_000, 2_000_000_000 })
+        {
+            Assert.Equal(hz, _radio.SetVfo(hz).VfoHz);
+            long centre = _radio.Snapshot().RadioLoHz;
+            Assert.True(await Eventually(() => (long)Tone.CenterHz == Math.Min(centre, 2_000_000_000)), $"receiver at {Tone.CenterHz}");
+        }
+        Assert.False(_radio.IsExternalFrequencyAvailable(2_000_000_001));
+        Assert.Equal(2_000_000_000, _radio.SetVfo(2_400_000_000).VfoHz);
+        Assert.Equal(2_000_000_000, UsbReceiverControl.Status(Tone, 0).MaxFrequencyHz);
+    }
+
+    [Fact]
+    public async Task DisconnectingAboveSixtyMHzBringsTheDialBackToWhereItWasOnHf()
+    {
+        // The next radio may be a transmitter that stops at 60 MHz.
+        _radio.SetVfo(7_100_000);
+        await Connect(192_000);
+        _radio.SetVfo(14_250_000);
+        _radio.SetVfo(146_520_000);
+        _radio.SetVfo(446_000_000);
+        _radio.SetVfoB(146_600_000);
+        await _dsp.DisconnectIqSourceAsync(CancellationToken.None);
+
+        var state = _radio.Snapshot();
+        Assert.Equal(14_250_000, state.VfoHz);
+        Assert.InRange(state.RadioLoHz, 14_240_000, 14_260_000);
+        Assert.Equal(14_250_000, state.Rx2().VfoHz);
+        Assert.False(_radio.IsExternalFrequencyAvailable(146_520_000));
+        Assert.Equal(60_000_000, _radio.ToHardwareFrequencyHz(146_520_000));
+    }
+
+    [Fact]
+    public async Task DisconnectingOnHfLeavesTheDialAlone()
+    {
+        await Connect(192_000);
+        _radio.SetVfo(146_520_000);
+        _radio.SetVfo(3_573_000);
+        await _dsp.DisconnectIqSourceAsync(CancellationToken.None);
+        Assert.Equal(3_573_000, _radio.Snapshot().VfoHz);
+    }
+
+    [Fact]
+    public void ATransverterBandIsItsOwnAndALittleAroundIt()
+    {
+        var settings = new TransverterSettingsDto(true, 28_000_000, 144_000_000,
+        [
+            new(0, true, "2m", 116_000_000, 0, 144_000_000, 148_000_000),
+            new(1, false, "70cm", 404_000_000, 0, 432_000_000, 436_000_000),
+        ], 0);
+        Assert.Equal(0, RadioService.TransverterBandNear(145_000_000, settings)?.Id);
+        Assert.Equal(0, RadioService.TransverterBandNear(143_500_000, settings)?.Id);       // the centre, with CTUN
+        Assert.Null(RadioService.TransverterBandNear(162_400_000, settings));               // the receiver's own
+        Assert.Null(RadioService.TransverterBandNear(433_000_000, settings));               // switched off
+    }
+
     [Theory]
     [InlineData(HpsdrSampleRate.Rate192k, 192_000)]
     [InlineData(HpsdrSampleRate.Rate384k, 384_000)]

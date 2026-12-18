@@ -380,7 +380,8 @@ public sealed class TciSession : IDisposable
             _tx.IsMoxOnOrRigTransmitting,
             _tx.IsTunOn,
             _lastDrivePercent,
-            CurrentTransverterSettings);
+            CurrentTransverterSettings,
+            _radio.TuningMaximumHz);
 
         // One TCI command per WebSocket text frame — Thetis TCIServer.sendTextFrame
         // convention. Some clients only parse the first command in a frame.
@@ -1088,7 +1089,7 @@ public sealed class TciSession : IDisposable
         long rfHz,
         TransverterSettingsDto settings)
         => settings.Enabled
-            ? rfHz <= TransverterFrequencyConverter.MaximumRadioFrequencyHz
+            ? rfHz <= radio.TuningMaximumHz
                 || (settings.Bands is null
                     ? TransverterFrequencyConverter.TryToIfHz(rfHz, settings, out _)
                     : TransverterFrequencyConverter.TryResolveBandByRfHz(rfHz, settings, out _))

@@ -62,7 +62,8 @@ public static class TciHandshake
         bool moxOn,
         bool tunOn,
         int drivePercent,
-        TransverterSettingsDto? transverterSettings = null)
+        TransverterSettingsDto? transverterSettings = null,
+        long maximumTuningHz = TransverterFrequencyConverter.MaximumRadioFrequencyHz)
     {
         var transverter = transverterSettings ?? new TransverterSettingsDto();
         var cmds = new List<string>(52);
@@ -75,7 +76,7 @@ public static class TciHandshake
         cmds.Add(TciProtocol.Command("channels_count", 2));
 
         long minimumVfoHz = TransverterFrequencyConverter.MinimumRadioFrequencyHz;
-        long maximumVfoHz = TransverterFrequencyConverter.MaximumRadioFrequencyHz;
+        long maximumVfoHz = maximumTuningHz;
         if (transverter.Enabled
             && TransverterFrequencyConverter.TryResolveActiveBand(transverter, out var activeBand))
         {

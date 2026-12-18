@@ -24,6 +24,39 @@ public sealed partial class RadioService
     // Volatile, not under _sync: the keying paths read it and must not wait on the settings lock.
     private volatile bool _iqActive;
 
+    // The connected USB receiver's highest frequency, and the dial to go back to when it is disconnected
+    // above what the HPSDR radios tune to.
+    private long _iqMaxHz = TransverterFrequencyConverter.MaximumRadioFrequencyHz;
+    private long _hfDialHz = 14_200_000;
+
+    /// <summary>How far past a transverter band's edges its conversion still applies to a USB receiver: the
+    /// centre leaves the band a little with the CW pitch, CTUN or a pan while the dial is inside it.</summary>
+    private const long TransverterMarginHz = 1_000_000;
+
+    /// <summary>The highest frequency the dial goes to without a transverter: 60 MHz, or the connected
+    /// USB receiver's own limit.</summary>
+    internal long TuningMaximumHz =>
+        _iqActive ? Volatile.Read(ref _iqMaxHz) : TransverterFrequencyConverter.MaximumRadioFrequencyHz;
+
+    // Above 60 MHz a USB receiver is tuned directly, unless the frequency is an enabled transverter band's.
+    internal static TransverterBandDto? TransverterBandNear(long rfHz, TransverterSettingsDto settings) =>
+        settings.Bands?.Where(b => b.Enabled
+                && rfHz >= b.BeginFrequencyHz - TransverterMarginHz && rfHz <= b.EndFrequencyHz + TransverterMarginHz)
+            .MinBy(b => Math.Max(b.BeginFrequencyHz - rfHz, rfHz - b.EndFrequencyHz));
+
+    // True for a dial only the USB receiver can be on.
+    private bool IsReceiverOnlyDial(long hz) =>
+        hz > TransverterFrequencyConverter.MaximumRadioFrequencyHz && !TryResolveTransverterBand(hz, out _);
+
+    // VFO A and receiver 2 brought back to what every radio tunes to, where they are above it.
+    private StateDto WithHfDial(StateDto s)
+    {
+        long hf = Volatile.Read(ref _hfDialHz);
+        if (IsReceiverOnlyDial(s.VfoHz))
+            s = s with { VfoHz = hf, RadioLoHz = CwOffset.EffectiveLoHz(s.Mode, hf) };
+        return IsReceiverOnlyDial(s.Rx2().VfoHz) ? WithRx2(s, r => r with { VfoHz = hf }) : s;
+    }
+
     // Set once by DspPipelineService: stops its USB source and calls MarkIqSourceDisconnected.
     // Called with RadioLifecycleGate held, from the same disconnect paths a P1 radio uses.
     private Func<CancellationToken, Task>? _iqSourceDisconnector;
@@ -60,12 +93,15 @@ public sealed partial class RadioService
     /// A USB receiver is streaming into the pipeline. The counterpart of
     /// <see cref="MarkProtocol2Connected"/>: no client is kept here, the pipeline has the source.
     /// </summary>
-    public void MarkIqSourceConnected(string endpoint, int sampleRateHz, string? description = null)
+    public void MarkIqSourceConnected(string endpoint, int sampleRateHz, string? description = null,
+        long maximumHz = TransverterFrequencyConverter.MaximumRadioFrequencyHz)
     {
         // As for P2: taking the connection supersedes a pending P1 start-failure retry.
         NotifyOperatorConnectionAction();
         lock (_sync)
         {
+            Volatile.Write(ref _iqMaxHz, maximumHz);
+            if (!IsReceiverOnlyDial(_state.VfoHz)) Volatile.Write(ref _hfDialHz, _state.VfoHz);
             _iqActive = true;
             _connectedFirmware = description;
             // The HPSDR attenuator protection has nothing to act on here: left at rest.
@@ -178,7 +214,7 @@ public sealed partial class RadioService
             _lastOverloadMs = long.MinValue;
             _lastAppliedEffectiveDb = -1;
         }
-        Mutate(s => s with
+        Mutate(s => WithHfDial(s) with
         {
             Status = ConnectionStatus.Disconnected,
             Endpoint = null,

@@ -54,6 +54,8 @@ public interface IIqSource : IDisposable
     IReadOnlyList<int> SampleRates { get; }
     int SampleRateHz { get; }
     double CenterHz { get; }
+    /// <summary>The highest frequency this kind of receiver tunes to, in Hz.</summary>
+    double MaxFrequencyHz => 60_000_000;
     bool IsRunning { get; }
 
     /// <summary>Raised on the radio's own thread. Samples that arrive while a retune is in flight are held back.</summary>

@@ -42,6 +42,7 @@ public sealed class ToneIqSource : IIqSource
     public IReadOnlyList<int> SampleRates => RateList;
     public int SampleRateHz { get; private set; }
     public double CenterHz { get { lock (_gate) return _center; } }
+    public double MaxFrequencyHz { get; set; } = 2_000_000_000;
     public bool IsRunning => _run;
     public long GeneratedSamples => Interlocked.Read(ref _generated);
     /// <summary>How many times <see cref="Tune"/> moved the centre.</summary>
