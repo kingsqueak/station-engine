@@ -33,7 +33,11 @@ internal enum Update : uint
 }
 
 [Flags]
-internal enum UpdateExt1 : uint { None = 0, RspDxBiasTControl = 0x2, RspDxAntennaControl = 0x4, RspDxRfNotchControl = 0x8 }
+internal enum UpdateExt1 : uint
+{
+    None = 0, RspDxHdrEnable = 0x1, RspDxBiasTControl = 0x2, RspDxAntennaControl = 0x4, RspDxRfNotchControl = 0x8,
+    RspDxHdrBw = 0x20,
+}
 
 internal enum EventId { GainChange = 0, PowerOverloadChange = 1, DeviceRemoved = 2, RspDuoModeChange = 3, DeviceFailure = 4 }
 

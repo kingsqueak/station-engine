@@ -142,6 +142,8 @@ void Processor::set(const Processing &what, uint64_t origin)
             }
         }
     }
+    /* what is in the filter was turned by the old frequency: it fills again (5.7) */
+    if (started_ && !same_shift) seen_ = 0;
     if (!same_filter) {
         /* what one processor core can do beside the rest, in multiplications a second */
         const double budget = 1e9;
@@ -186,6 +188,7 @@ size_t Processor::run(uint64_t pos, const short *i, const short *q, size_t count
     work_im_.resize(count);
 
     const double n = static_cast<double>(count);
+    const float gain = static_cast<float>(what_.gain);
 
     if (what_.dc) {
         /* Followed from sample to sample: a step once a block would leave a saw tooth. A
@@ -216,6 +219,8 @@ size_t Processor::run(uint64_t pos, const short *i, const short *q, size_t count
             work_im_[k] = static_cast<float>(q[k]);
         }
     }
+
+    if (what_.one) std::fill(work_im_.begin(), work_im_.end(), 0.0f);
 
     if (what_.iq) {
         /* A signal z that carries a little of its own mirror image, z = x + e conj(x), has
@@ -299,8 +304,8 @@ size_t Processor::run(uint64_t pos, const short *i, const short *q, size_t count
 
     if (taps_.empty()) {
         for (size_t k = 0; k < count; k++) {
-            out_i[k] = rounded(work_re_[k]);
-            out_q[k] = rounded(work_im_[k]);
+            out_i[k] = rounded(gain * work_re_[k]);
+            out_q[k] = rounded(gain * work_im_[k]);
         }
         seen_ += count;
         return count;
@@ -317,8 +322,8 @@ size_t Processor::run(uint64_t pos, const short *i, const short *q, size_t count
         /* not while samples from before a break, which are not there, would count */
         if (seen_ < length || (pos + k - origin_) % what_.decimate) continue;
         if (!out) *first = pos + k;
-        out_i[out] = rounded(dot(&line_re_[at_], taps_.data(), length));
-        out_q[out] = rounded(dot(&line_im_[at_], taps_.data(), length));
+        out_i[out] = rounded(gain * dot(&line_re_[at_], taps_.data(), length));
+        out_q[out] = rounded(gain * dot(&line_im_[at_], taps_.data(), length));
         out++;
     }
     return out;

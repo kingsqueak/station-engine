@@ -30,6 +30,10 @@ public sealed record UsbReceiverSettings
     public double? Ppm { get; init; }
     /// <summary>Zero IF instead of low IF (SDRplay): read when the receiver starts.</summary>
     public bool? ZeroIf { get; init; }
+    /// <summary>HDR mode below 2 MHz (an RSPdx or RSPdx-R2 through simplersp). On unless switched off.</summary>
+    public bool? Hdr { get; init; }
+    /// <summary>What HDR mode passes around the frequency, in kHz (200, 500, 1200 or 1700); 0: it follows the sample rate.</summary>
+    public int? HdrBandwidthKhz { get; init; }
 
     /// <summary>These settings with every value <paramref name="change"/> gives put over them.</summary>
     public UsbReceiverSettings With(UsbReceiverSettings? change) => change is null ? this : new()
@@ -43,6 +47,8 @@ public sealed record UsbReceiverSettings
         BiasT = change.BiasT ?? BiasT,
         Ppm = change.Ppm ?? Ppm,
         ZeroIf = change.ZeroIf ?? ZeroIf,
+        Hdr = change.Hdr ?? Hdr,
+        HdrBandwidthKhz = change.HdrBandwidthKhz ?? HdrBandwidthKhz,
     };
 }
 
@@ -92,6 +98,8 @@ public sealed class UsbReceiverSettingsStore : IDisposable
                 BiasT = e.BiasT,
                 Ppm = e.Ppm,
                 ZeroIf = e.ZeroIf,
+                Hdr = e.Hdr,
+                HdrBandwidthKhz = e.HdrBandwidthKhz,
             };
         }
     }
@@ -120,6 +128,8 @@ public sealed class UsbReceiverSettingsStore : IDisposable
             e.BiasT = merged.BiasT;
             e.Ppm = merged.Ppm;
             e.ZeroIf = merged.ZeroIf;
+            e.Hdr = merged.Hdr;
+            e.HdrBandwidthKhz = merged.HdrBandwidthKhz;
             e.UpdatedUtc = DateTime.UtcNow;
             _entries.Upsert(e);
             return merged;
@@ -170,6 +180,8 @@ public sealed class UsbReceiverSettingsStore : IDisposable
         public bool? BiasT { get; set; }
         public double? Ppm { get; set; }
         public bool? ZeroIf { get; set; }
+        public bool? Hdr { get; set; }
+        public int? HdrBandwidthKhz { get; set; }
         /// <summary>The kind of receiver ("SDRplay", "RTL-SDR", "rtl_tcp"); null in entries saved before it was kept.</summary>
         public string? Family { get; set; }
         /// <summary>The serial as given (the key is in capitals): an rtl_tcp server's address.</summary>

@@ -461,6 +461,8 @@ unsigned int Delivery::call(uint64_t pos, unsigned int count)
         q_.resize(count);
     }
     pipe.read(0, count, raw_i_.data(), raw_q_.data());
+    /* a converter nobody listens to does not make an overload */
+    if (processor_.what().one) std::fill_n(raw_q_.begin(), count, static_cast<short>(0));
     watch(pos, count);
 
     const size_t out = processor_.run(pos, raw_i_.data(), raw_q_.data(), count, i_.data(), q_.data(), &first);

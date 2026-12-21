@@ -1,4 +1,4 @@
-upstream/ simplersp, commit b5042b494122351ecb04fa7dbd0c9157ec3bd3d5
+upstream/ simplersp, commit 9302cef4d9facbc7744b66325db7540c39c3122f
           https://github.com/kingsqueak/simplersp (GPL-2.0-or-later, upstream/COPYING)
           The library and the libmirisdr core it is built on, unchanged; taken with update.sh. Its programs, tests and
           SoapySDR module are left out.

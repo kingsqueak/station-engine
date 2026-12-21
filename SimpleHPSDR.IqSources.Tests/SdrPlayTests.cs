@@ -36,6 +36,7 @@ public unsafe class SdrPlayLayoutTests
         Assert.Equal(46, (int)Marshal.OffsetOf<DevParamsT>("Rsp2Params"));
         Assert.Equal(48, (int)Marshal.OffsetOf<DevParamsT>("RspDuoParams"));
         Assert.Equal(52, (int)Marshal.OffsetOf<DevParamsT>("RspDxParams"));
+        Assert.Equal(0, (int)Marshal.OffsetOf<RspDxParamsT>("HdrEnable"));
         Assert.Equal(1, (int)Marshal.OffsetOf<RspDxParamsT>("BiasTEnable"));
         Assert.Equal(4, (int)Marshal.OffsetOf<RspDxParamsT>("AntennaSel"));
         Assert.Equal(8, (int)Marshal.OffsetOf<RspDxParamsT>("RfNotchEnable"));
@@ -160,6 +161,70 @@ public unsafe class SdrPlayModelTests
             src.WriteFmNotch(&p, out var r2, out var e2);
             return (r2, e2);
         }
+    }
+
+    [Theory]
+    [InlineData(192_000, 200)]
+    [InlineData(384_000, 500)]
+    [InlineData(768_000, 1200)]
+    [InlineData(1_536_000, 1700)]
+    [InlineData(2_000_000, 1700)]
+    public void HdrModesWidthCoversTheSampleRate(int rateHz, int khz) =>
+        Assert.Equal(khz, SdrPlaySource.HdrBandwidthFor(rateHz));
+
+    [Fact]
+    public void HdrModeIsTheRspDxsThroughSimpleRsp()
+    {
+        Assert.True(SdrPlaySource.HasHdrFor(Native.HwRspDx, RspDriver.SimpleRsp));
+        Assert.True(SdrPlaySource.HasHdrFor(Native.HwRspDxR2, RspDriver.SimpleRsp));
+        Assert.False(SdrPlaySource.HasHdrFor(Native.HwRspDx, RspDriver.SdrPlayApi));
+        Assert.False(SdrPlaySource.HasHdrFor(Native.HwRsp1a, RspDriver.SimpleRsp));
+        Assert.False(SdrPlaySource.HasHdrFor(Native.HwRspDuo, RspDriver.SimpleRsp));
+        Assert.False(SdrPlaySource.HasHdrFor(0, RspDriver.SimpleRsp));      // not known yet
+    }
+
+    [Fact]
+    public void HdrModeIsOnUnlessSwitchedOffAndItsWidthIsWrittenAsTheApisCode()
+    {
+        using var src = new SdrPlaySource();
+        Assert.True(src.Hdr);
+        Assert.Equal(0, src.HdrBandwidthKhz);
+        src.PretendOpened(Native.HwRspDx, "Antenna C");
+        var prm = new Params();
+        fixed (DevParamsT* dev = &prm.Dev)
+        fixed (RxChannelParamsT* a = &prm.A)
+        fixed (RxChannelParamsT* b = &prm.B)
+        {
+            var p = new DeviceParamsT { DevParams = dev, RxChannelA = a, RxChannelB = b };
+            src.HdrBandwidthKhz = 1200;
+            src.WriteHdr(&p);
+            Assert.Equal(2, prm.A.RspDxTunerParams.HdrBw);                  // sdrplay_api_RspDx_HDRMODE_BW_1_200
+            Assert.Equal(src.HasHdr ? 1 : 0, prm.Dev.RspDxParams.HdrEnable);
+            src.HdrBandwidthKhz = 333;                                      // not a width it has: follows the rate
+            Assert.Equal(0, src.HdrBandwidthKhz);
+            src.Hdr = false;
+            src.WriteHdr(&p);
+            Assert.Equal(0, prm.Dev.RspDxParams.HdrEnable);
+            Assert.Equal(0, prm.A.RspDxTunerParams.HdrBw);                  // no rate yet: the narrowest
+        }
+    }
+
+    [Fact]
+    public void HdrModeIsNotWrittenForAModelWithoutIt()
+    {
+        using var src = new SdrPlaySource();
+        src.PretendOpened(Native.HwRsp1a, "Antenna");
+        var prm = new Params();
+        prm.Dev.RspDxParams.HdrEnable = 7;
+        fixed (DevParamsT* dev = &prm.Dev)
+        fixed (RxChannelParamsT* a = &prm.A)
+        fixed (RxChannelParamsT* b = &prm.B)
+        {
+            var p = new DeviceParamsT { DevParams = dev, RxChannelA = a, RxChannelB = b };
+            src.WriteHdr(&p);
+        }
+        Assert.Equal(7, prm.Dev.RspDxParams.HdrEnable);
+        Assert.False(src.HasHdr);
     }
 
     [Fact]

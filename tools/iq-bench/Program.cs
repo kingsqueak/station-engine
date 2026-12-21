@@ -26,6 +26,8 @@
 //     lowif                     low IF's own rates, not resampled: 2000,1000,500,250
 //                               ("all" then means 2000,1000,500,250); against zero IF for the centre spike
 //     notch                     the MW/FM notch on
+//     nohdr                     HDR mode off (an RSPdx or RSPdx-R2 through simplersp uses it below 2 MHz)
+//     hdrbw=<kHz>               HDR mode's width: 200, 500, 1200 or 1700 (otherwise the one for the rate)
 //     simplersp | sdrplay       the RSP driver (otherwise the one the engine uses when none is chosen)
 //     stall                     after 20 s act as a jammed USB pipe: the watchdog should restart the radio
 //     iq=<file>                 keep the last rate's samples as raw interleaved 32-bit float I/Q (large)
@@ -51,12 +53,12 @@ CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
 string? Opt(string name) => args.FirstOrDefault(a => a.StartsWith(name + "="))?[(name.Length + 1)..];
 bool Flag(string name) => args.Contains(name);
-string[] words = args.Where(a => !a.Contains('=') && a is not ("vendoragc" or "narrow" or "notch" or "stall" or "lowif" or "zeroif" or "rtl" or "simplersp" or "sdrplay")).ToArray();
+string[] words = args.Where(a => !a.Contains('=') && a is not ("vendoragc" or "narrow" or "notch" or "nohdr" or "stall" or "lowif" or "zeroif" or "rtl" or "simplersp" or "sdrplay")).ToArray();
 bool rtlUsb = Flag("rtl"), rtlTcp = Opt("tcp") is not null;
 
 if (words.Length == 0 || words[0] is "-h" or "--help" or "help")
 {
-    Console.WriteLine("iq-bench list | run [rates kHz|all] [MHz] [seconds]  [radio=] [ant=A|B|C] [adc=MHz] [lna=] [gr=] [vendoragc] [narrow] [notch] [stall] [zeroif] [lowif] [iq=file]");
+    Console.WriteLine("iq-bench list | run [rates kHz|all] [MHz] [seconds]  [radio=] [ant=A|B|C] [adc=MHz] [lna=] [gr=] [vendoragc] [narrow] [notch] [nohdr] [hdrbw=kHz] [stall] [zeroif] [lowif] [iq=file]");
     Console.WriteLine("iq-bench [rtl | tcp=host:port] list | run [rates kHz|all] [MHz] [seconds]  [radio=serial] [gain=step] [ppm=n] [iq=file]");
     Console.WriteLine("iq-bench rtl serve [port]");
     return 0;
@@ -122,6 +124,8 @@ if (Opt("gr") is { } gr)
 src.VendorIfAgc = Flag("vendoragc");
 src.WideBandDecimation = !Flag("narrow");
 src.FmNotch = Flag("notch");
+src.Hdr = !Flag("nohdr");
+if (Opt("hdrbw") is { } hdrBw) src.HdrBandwidthKhz = int.Parse(hdrBw);
 src.LowIf = !Flag("zeroif");
 string? iqFile = Opt("iq");
 

@@ -53,6 +53,19 @@ public sealed record UsbReceiverStatus
     public bool HasZeroIf { get; init; }
     public bool ZeroIf { get; init; }
 
+    /// <summary>The receiver has HDR mode, used below 2 MHz (an RSPdx or RSPdx-R2 through simplersp).</summary>
+    public bool HasHdr { get; init; }
+    /// <summary>HDR mode is switched on: in force below 2 MHz.</summary>
+    public bool Hdr { get; init; }
+    /// <summary>HDR mode is in use at the present frequency.</summary>
+    public bool HdrActive { get; init; }
+    /// <summary>The width chosen for HDR mode, in kHz; 0: it follows the sample rate.</summary>
+    public int HdrBandwidthKhz { get; init; }
+    /// <summary>The width HDR mode uses, in kHz.</summary>
+    public int ActiveHdrBandwidthKhz { get; init; }
+    /// <summary>The widths HDR mode has, in kHz.</summary>
+    public IReadOnlyList<int> HdrBandwidthsKhz { get; init; } = [];
+
     /// <summary>Samples its stream has lost since it was connected.</summary>
     public long LostSamples { get; init; }
 
@@ -85,6 +98,9 @@ internal static class UsbReceiverControl
             if (settings.IfGainReductionDb is int gr) rsp.IfGainReductionDb = gr;
             if (settings.IfAuto is bool ifAuto) rsp.IfAuto = ifAuto;
             if (settings.ZeroIf is bool zeroIf && !rsp.IsRunning) rsp.LowIf = !zeroIf;
+            // The width first: switching HDR mode on then starts with it.
+            if (settings.HdrBandwidthKhz is int hdrBw) rsp.HdrBandwidthKhz = hdrBw;
+            if (settings.Hdr is bool hdr) rsp.Hdr = hdr;
         }
         if (settings.GainStep is int step) source.GainStep = Math.Max(0, step);
         if (settings.AutoGain is bool auto) source.AutoGain = auto;
@@ -135,6 +151,12 @@ internal static class UsbReceiverControl
             Ppm = source.Ppm,
             HasZeroIf = rsp is not null,
             ZeroIf = rsp is not null && !rsp.LowIf,
+            HasHdr = rsp?.HasHdr ?? false,
+            Hdr = rsp?.Hdr ?? false,
+            HdrActive = rsp?.HdrActive ?? false,
+            HdrBandwidthKhz = rsp?.HdrBandwidthKhz ?? 0,
+            ActiveHdrBandwidthKhz = rsp is { HasHdr: true } ? rsp.ActiveHdrBandwidthKhz : 0,
+            HdrBandwidthsKhz = rsp is { HasHdr: true } ? SdrPlaySource.HdrBandwidthsKhz : [],
             LostSamples = lostSamples,
             GainName = rtl is null ? "LNA" : "Gain",
             GainStepsDb = rtl?.GainStepsDb ?? [],

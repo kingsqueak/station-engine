@@ -22,13 +22,16 @@ struct Processing {
     unsigned int decimate = 1; /* samples in for one out */
     double pass = 0;           /* keep only this much to either side of 0 Hz. 0: what the decimation leaves */
     double rate = 0;           /* the receiver's samples a second, for the time constants */
+    bool one = false;          /* only the I converter has a signal: what Q says is not looked at */
+    double gain = 1;           /* what the samples are multiplied by at the end */
 
     bool operator==(const Processing &o) const
     {
-        return dc == o.dc && iq == o.iq && shift == o.shift && decimate == o.decimate && pass == o.pass && rate == o.rate;
+        return dc == o.dc && iq == o.iq && shift == o.shift && decimate == o.decimate && pass == o.pass && rate == o.rate
+               && one == o.one && gain == o.gain;
     }
     /* Samples go out as they came in */
-    bool plain() const { return !dc && !iq && shift == 0 && decimate == 1 && pass == 0; }
+    bool plain() const { return !dc && !iq && shift == 0 && decimate == 1 && pass == 0 && !one && gain == 1; }
 };
 
 /* One thread's. Samples are numbered by their position in the receiver's stream. A break in

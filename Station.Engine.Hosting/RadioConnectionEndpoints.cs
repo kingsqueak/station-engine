@@ -459,7 +459,7 @@ public static class RadioConnectionEndpoints
             return Results.Ok(new { status = "disconnected" });
         });
 
-        // The connected USB receiver's controls: antenna, LNA, IF gain, notch, bias T, ppm, zero IF,
+        // The connected USB receiver's controls: antenna, LNA, IF gain, notch, bias T, ppm, zero IF, HDR mode,
         // and its overload state. A change is saved for that receiver's serial number.
         endpoints.MapGet("/api/usb/receiver", (DspPipelineService dsp) => Results.Ok(dsp.IqSourceStatus()));
 
@@ -476,6 +476,8 @@ public static class RadioConnectionEndpoints
                 return Results.BadRequest(new { error = $"ppm must be between -{UsbReceiverControl.MaxPpm} and {UsbReceiverControl.MaxPpm}." });
             if (change.GainStep is < 0)
                 return Results.BadRequest(new { error = "gainStep must be 0 or more." });
+            if (change.HdrBandwidthKhz is int hdrBw && hdrBw != 0 && !SimpleHPSDR.IqSources.SdrPlay.SdrPlaySource.HdrBandwidthsKhz.Contains(hdrBw))
+                return Results.BadRequest(new { error = $"hdrBandwidthKhz must be 0 (follows the span) or one of {string.Join(", ", SimpleHPSDR.IqSources.SdrPlay.SdrPlaySource.HdrBandwidthsKhz)}." });
             try
             {
                 var status = await dsp.UpdateIqSourceAsync(change, ctx.RequestAborted).ConfigureAwait(false);

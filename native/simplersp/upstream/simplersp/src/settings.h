@@ -40,7 +40,8 @@ struct Wanted {
     bool hiz = false; /* antenna is the board's Hi-Z input */
     bool bias = false, ref_out = false;
     int notches = 0; /* MIRISDR_NOTCH_* */
-    bool hdr = false;
+    bool hdr = false;            /* the RSPdx's: in force below 2 MHz */
+    int hdr_bandwidth_khz = 1700;
 
     /* 7.5 */
     int agc_mode = 0; /* sdrplay_api_AgcControlT */
@@ -84,6 +85,8 @@ struct Plan {
     double out_rate_hz = 0;   /* delivered */
     unsigned int packet = 0;  /* samples in a USB packet */
 
+    bool direct = false;      /* HDR mode: past the tuner, straight to the I converter */
+
     int lna_state = 0;        /* in force: the band may have fewer than asked for */
 
     bool same_stream(const Plan &other) const;
@@ -104,9 +107,11 @@ public:
     bool has_bias() const { return caps_.bias != 0; }
 
     /* The LNA gain reductions of the PDF's tables for a model and frequency, by LNAstate.
-       ordered: a higher state never has more gain */
+       ordered: a higher state never has more gain. hdr: the RSPdx's in HDR mode, below 2 MHz */
     static const std::vector<int> &lna_states(unsigned char model, double rf_hz, bool *ordered = nullptr,
-                                              bool hiz = false);
+                                              bool hiz = false, bool hdr = false);
+    /* HDR mode: samples the converter makes for one of rate_hz */
+    static unsigned int hdr_ratio(double rate_hz);
     /* 5.2: how many samples of a low IF stream make one at 0 Hz, 0 when it is delivered as
        it comes */
     static unsigned int low_if_ratio(double fs_hz, int bandwidth_khz, int if_khz);
@@ -122,7 +127,7 @@ private:
         int reduction = 0;
     };
 
-    std::vector<Stages> ways(const mirisdr_tune_config_t &most, int total, int amp_less);
+    std::vector<Stages> ways(const mirisdr_tune_config_t &most, int total, int amp_less, int lna_less);
     /* dB the board's amplifier has less than libmirisdr says */
     static int amplifier_less(unsigned char model, double rf_hz);
     static const Stages &nearest(const std::vector<Stages> &ways, int reduction);

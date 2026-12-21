@@ -277,7 +277,15 @@ void Wanted::take_board(const sdrplay_api_DevParamsT &d, const sdrplay_api_RxCha
             antenna = sel;
         }
         if (has(x, sdrplay_api_Update_RspDx_HdrEnable)) hdr = t.hdrEnable != 0;
-        if (hdr) REFUSE(sdrplay_api_NotEnabled, "HDR mode: not built yet");
+        if (has(x, sdrplay_api_Update_RspDx_HdrBw)) {
+            switch (number_in(c.rspDxTunerParams.hdrBw)) {
+            case sdrplay_api_RspDx_HDRMODE_BW_0_200: hdr_bandwidth_khz = 200; break;
+            case sdrplay_api_RspDx_HDRMODE_BW_0_500: hdr_bandwidth_khz = 500; break;
+            case sdrplay_api_RspDx_HDRMODE_BW_1_200: hdr_bandwidth_khz = 1200; break;
+            case sdrplay_api_RspDx_HDRMODE_BW_1_700: hdr_bandwidth_khz = 1700; break;
+            default: REFUSE(sdrplay_api_OutOfRange, "there is no such hdrBw");
+            }
+        }
         break;
     }
 
@@ -288,6 +296,10 @@ void Wanted::take_board(const sdrplay_api_DevParamsT &d, const sdrplay_api_RxCha
 
 bool Plan::same_stream(const Plan &o) const
 {
+    /* to HDR mode and back: a new start (Q1). In it there is no oscillator, and the frequency
+       is a matter of the software */
+    if (direct != o.direct) return false;
+    if (direct) return stream.rate == o.stream.rate && !std::strcmp(stream.transfer, o.stream.transfer);
     /* another IF moves the oscillator and the rate that is delivered: a new start (6.9) */
     return stream.rate == o.stream.rate && !std::strcmp(stream.transfer, o.stream.transfer)
            && tune.if_freq == o.tune.if_freq && process.shift == o.process.shift;
@@ -306,7 +318,9 @@ bool Plan::same_tuning(const Plan &o) const
 {
     const mirisdr_frontend_config_t &a = tune.frontend, &b = o.tune.frontend;
 
-    return tune.frequency == o.tune.frequency && tune.bandwidth == o.tune.bandwidth && a.antenna == b.antenna
+    /* in HDR mode the receiver does not know the frequency, only the low pass, which goes by
+       the bandwidth */
+    return ((direct && o.direct) || tune.frequency == o.tune.frequency) && tune.bandwidth == o.tune.bandwidth && a.antenna == b.antenna
            && a.bias == b.bias && a.notch == b.notch && a.flags == b.flags;
 }
 
@@ -322,8 +336,10 @@ Planner::Planner(int hw_flavour, int tuner, unsigned char model) : tuner_(tuner)
 }
 
 /* 7.2. The PDF's section 5, from the specification */
-const std::vector<int> &Planner::lna_states(unsigned char model, double rf_hz, bool *ordered, bool hiz)
+const std::vector<int> &Planner::lna_states(unsigned char model, double rf_hz, bool *ordered, bool hiz, bool hdr)
 {
+    static const std::vector<int> hdr_states = {0,  3,  6,  9,  12, 15, 18, 21, 24, 25, 27,
+                                                30, 33, 36, 39, 42, 45, 48, 51, 54, 57, 60};
     /* the RSP2's and RSPduo's Hi-Z input, 0-60 MHz */
     static const std::vector<int> hiz_states = {0, 6, 12, 18, 37};
 
@@ -376,6 +392,7 @@ const std::vector<int> &Planner::lna_states(unsigned char model, double rf_hz, b
     /* the two whose tables go up and down */
     if (ordered) *ordered = rows != &rsp1 && rows != &rsp2;
     if (hiz && (model == SDRPLAY_RSP2_ID || model == SDRPLAY_RSPduo_ID)) return hiz_states;
+    if (hdr && rows == &rspdx) return hdr_states;
 
     const Row *row = &rows->front();
 
@@ -394,6 +411,18 @@ unsigned int Planner::low_if_ratio(double fs_hz, int bandwidth_khz, int if_khz)
     if (if_khz == 450 && fs_hz == 2000000 && bandwidth_khz <= 300) return 4;
     if (if_khz == 450 && fs_hz == 2000000 && bandwidth_khz == 600) return 2;
     return 0;
+}
+
+/* The converter has to run at 4.8 MS/s or more: the 2 MHz low pass before it comes down slowly,
+   and what is over half its rate folds back. Up to 6.048 MS/s the USB carries 14 bits a sample
+   in both transfer modes, and more samples for one delivered are less noise. So the most that
+   fit below that, else the fewest that are enough */
+unsigned int Planner::hdr_ratio(double rate_hz)
+{
+    constexpr double least = 4.8e6, most = 6.048e6;
+    const double n = std::floor(most / rate_hz);
+
+    return static_cast<unsigned int>(n * rate_hz >= least ? n : std::ceil(least / rate_hz));
 }
 
 /* The narrowest the tuner has at the IF that is as wide, or its widest. From libmirisdr's
@@ -432,7 +461,8 @@ int Planner::amplifier_less(unsigned char model, double rf_hz)
 
 /* Every way to set the stages before the IF amplifier in the band of a tune, which has them
    all at their most. libmirisdr is asked what each stage is worth there. Their gains add up */
-std::vector<Planner::Stages> Planner::ways(const mirisdr_tune_config_t &most, int total, int amp_less)
+std::vector<Planner::Stages> Planner::ways(const mirisdr_tune_config_t &most, int total, int amp_less,
+                                           int lna_less)
 {
     struct Step {
         int value, off;
@@ -460,7 +490,10 @@ std::vector<Planner::Stages> Planner::ways(const mirisdr_tune_config_t &most, in
 
     for (Step &a : amps)
         if (a.off > amp_less) a.off -= amp_less;
-    const std::vector<Step> lnas = steps(&mirisdr_gain_config_t::lna, {1, 0});
+    std::vector<Step> lnas = steps(&mirisdr_gain_config_t::lna, {1, 0});
+
+    for (Step &l : lnas)
+        if (l.off > lna_less) l.off -= lna_less;
     const std::vector<Step> mixers = steps(&mirisdr_gain_config_t::mixer, {1, 0});
     const std::vector<Step> buffers = steps(&mirisdr_gain_config_t::mixbuffer, {24, 18, 12, 6, 0});
     std::vector<Step> pads;
@@ -518,14 +551,30 @@ Plan Planner::plan(const Wanted &w, bool gain_named)
     mirisdr_tune_result_t tune;
     Plan p;
 
+    const uint32_t frequency = static_cast<uint32_t>(std::fmax(1, std::round(w.rf_hz / clock)));
+    /* 5.2: samples of the converters for one before the program's decimation, 0 for as it comes */
+    unsigned int ratio = low_if_ratio(w.fs_hz, w.bandwidth_khz, w.if_khz);
+
+    p.rate_hz = w.fs_hz;
+    /* 8: HDR mode, below 2 MHz. The program gets the rate it would get without it */
+    p.direct = w.hdr && frequency < MIRISDR_DS_MAX_HZ;
+    if (p.direct) {
+        if (w.if_khz && !ratio)
+            REFUSE(sdrplay_api_OutOfRange, "HDR mode needs zero IF, or a low IF that is converted down to it");
+
+        const double rate = w.fs_hz / (ratio ? ratio : 1);
+
+        ratio = hdr_ratio(rate);
+        p.rate_hz = rate * ratio;
+    }
+
     mirisdr_stream_config_default(&p.stream);
-    p.stream.rate = static_cast<uint32_t>(std::lround(w.fs_hz / clock));
+    p.stream.rate = static_cast<uint32_t>(std::lround(p.rate_hz / clock));
     p.stream.transfer = w.bulk ? "BULK" : "ISOC";
     p.stream.tuners = 1 << tuner_;
     p.stream.strict = 1;
     if (mirisdr_stream_check(dev_.get(), &p.stream, &stream) != 0)
         REFUSE(sdrplay_api_OutOfRange, "the receiver does not have this sample rate in this transfer mode");
-    p.rate_hz = w.fs_hz;
     switch (stream.bits) {
     case 14: p.packet = 252; break;
     case 12: p.packet = 336; break;
@@ -534,12 +583,23 @@ Plan Planner::plan(const Wanted &w, bool gain_named)
     }
 
     mirisdr_tune_config_default(&p.tune);
-    p.tune.frequency = static_cast<uint32_t>(std::fmax(1, std::round(w.rf_hz / clock)));
+    p.tune.frequency = frequency;
     p.tune.bandwidth = static_cast<uint32_t>(tuner_filter(w.bandwidth_khz, w.if_khz)) * 1000;
     /* the oscillator the IF above, so that the frequency asked for is what the tuner passes */
     p.tune.if_freq = static_cast<uint32_t>(w.if_khz) * 1000;
     p.tune.low_if_auto = w.if_khz != 0;
     p.tune.iq = MIRISDR_IQ_BOTH;
+    if (p.direct) {
+        /* The tuner rests, so its filter and IF only tell libmirisdr which low pass to take:
+           with its narrowest filter the 500 kHz one, where the band fits under that, which
+           keeps medium wave off the converter. With 1.536 MHz the 2 MHz one */
+        const bool low = frequency + w.hdr_bandwidth_khz * 500u <= 500000;
+
+        p.tune.frontend.direct_sampling = MIRISDR_DS_ON;
+        p.tune.bandwidth = low ? 200000 : 1536000;
+        p.tune.if_freq = low ? 450000 : 0;
+        p.tune.low_if_auto = low;
+    }
 
     /* 8. What this tuner of this board does not have is refused here, by name: libmirisdr
        would refuse it too, but only with "the receiver does not have this" */
@@ -564,9 +624,12 @@ Plan Planner::plan(const Wanted &w, bool gain_named)
     p.tune.strict = 1;
 
     /* 7.1 to 7.3: the state's figure, made of the stages the board has in this band */
-    const std::vector<int> &states = lna_states(model_, w.rf_hz, nullptr, w.hiz);
+    const std::vector<int> &states = lna_states(model_, w.rf_hz, nullptr, w.hiz, p.direct);
     const int amp_less = amplifier_less(model_, w.rf_hz);
-    const std::vector<Stages> all = ways(p.tune, tune.gain.total - tune.gain.baseband, amp_less);
+    /* in HDR mode the LNA is the amplifier before the converter, of which the RSPdx has 32 dB.
+       libmirisdr's null receiver is an RSPdx-R2 */
+    const int lna_less = p.direct && model_ == SDRPLAY_RSPdx_ID ? MIRISDR_DS_LNA_DB - 32 : 0;
+    const std::vector<Stages> all = ways(p.tune, tune.gain.total - tune.gain.baseband, amp_less, lna_less);
     int most_off = 0;
 
     p.lna_state = w.lna_state;
@@ -583,7 +646,8 @@ Plan Planner::plan(const Wanted &w, bool gain_named)
     p.tune.gain.mixer = way.mixer;
     p.tune.gain.mixbuffer = way.mixbuffer;
     p.tune.frontend.attenuator = way.pads;
-    p.tune.gain.baseband = MAX_BB_GR - w.gr_db;
+    /* no IF amplifier in HDR mode: the software does its part, so gRdB and the AGC work as ever */
+    p.tune.gain.baseband = p.direct ? 0 : MAX_BB_GR - w.gr_db;
     if (mirisdr_tune_check(dev_.get(), tuner_, &p.tune, &tune) != 0)
         REFUSE(sdrplay_api_OutOfRange, "the receiver does not have this combination of settings");
 
@@ -595,10 +659,9 @@ Plan Planner::plan(const Wanted &w, bool gain_named)
     /* the amplifier is in, and there is one: bypassing it changes the total */
     if (!way.amp_bypass && std::any_of(all.begin(), all.end(), [](const Stages &s) { return s.amp_bypass != 0; }))
         p.gain.now -= amp_less;
+    if (p.direct) p.gain.now += MAX_BB_GR - w.gr_db - (way.lna ? lna_less : 0);
 
     /* 5.2 to 5.4: what is left to do in software */
-    const unsigned int ratio = low_if_ratio(w.fs_hz, w.bandwidth_khz, w.if_khz);
-
     p.process.rate = p.stream.rate;
     p.process.decimate = (ratio ? ratio : 1) * w.decimation;
     /* where libmirisdr says the frequency lies in the stream, moved to 0 Hz */
@@ -610,7 +673,15 @@ Plan Planner::plan(const Wanted &w, bool gain_named)
        still land inside what is delivered at 1 MS/s. So it always goes there */
     p.process.dc = ratio ? true : w.dc;
     p.process.iq = w.iq;
-    p.out_rate_hz = w.fs_hz / p.process.decimate;
+    if (p.direct) {
+        /* One converter, so no imbalance. Half of a real signal is at negative frequencies and
+           filtered away: twice as much makes full scale full scale again */
+        p.process.one = true;
+        p.process.iq = false;
+        p.process.pass = 0.5 * w.hdr_bandwidth_khz * 1000 / stream.rate;
+        p.process.gain = 2 * std::pow(10, (MAX_BB_GR - w.gr_db) / 20.0);
+    }
+    p.out_rate_hz = p.rate_hz / p.process.decimate;
     p.gain.most = p.gain.now + way.reduction + w.gr_db - w.min_gr_db;
     p.gain.least = p.gain.now + way.reduction - most_off + w.gr_db - MAX_BB_GR;
     return p;

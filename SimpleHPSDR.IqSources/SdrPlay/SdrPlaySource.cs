@@ -33,6 +33,9 @@ namespace SimpleHPSDR.IqSources.SdrPlay;
 /// a second (<see cref="IfAuto"/>; see <see cref="NextIfGr"/>), or held where it is put. The
 /// service's own IF AGC is used only when <see cref="VendorIfAgc"/> asks for it: it slows retunes
 /// (measured by SimpleScanner on an RSPdx, 2026-11-24: 400 to 500 ms a retune with it on, 13 ms off).
+///
+/// HDR mode (<see cref="Hdr"/>): an RSPdx or RSPdx-R2 through simplersp, below 2 MHz, takes the antenna past the
+/// tuner to a converter. On unless switched off.
 /// </summary>
 public sealed unsafe class SdrPlaySource : IIqSource
 {
@@ -126,7 +129,8 @@ public sealed unsafe class SdrPlaySource : IIqSource
     private Timer? _housekeeping;
     private readonly AutoGainStep _auto = new();
     private double[] _iq = [];
-    private bool _running, _autoGain = true, _biasT, _fmNotch, _ifAuto = true;
+    private bool _running, _autoGain = true, _biasT, _fmNotch, _ifAuto = true, _hdr = true;
+    private int _hdrBwKhz;                          // 0: the width follows the sample rate
     private double _ppm;
     private int _gainStep, _activeStep, _ifGr = 40;
     private string _antenna = "Antenna A";
@@ -438,6 +442,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
                 WriteFmNotch(p, out _, out _);
                 p->DevParams->Ppm = _ppm;
                 var ch = Ch;
+                WriteHdr(p);
                 if (IsDuo && _tuner == Native.TunerA)
                     ch->RspDuoTunerParams.Tuner1AmPortSel = OnHiZ ? Native.DuoAmPortHiZ : Native.DuoAmPort50Ohm;
                 ch->TunerParams.BwType = IfBandwidthKhz;
@@ -481,6 +486,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
             Log($"started at {sampleRateHz / 1e3:0.###} kHz ({(lowIf ? $"low IF {IfKhz} kHz, ADC {adcHz / 1e6:0.###} MHz, 2 MS/s" : $"zero IF, ADC {adcHz / 1e6:0.###} MHz")} "
                 + $"/ {decimation}{(resample ? $", resampled {LowIfUp}/{LowIfDown}" : "")}, IF filter {IfBandwidthKhz} kHz), "
                 + $"{centerHz / 1e6:0.######} MHz, {_antenna}"
+                + (HdrActive ? $", HDR mode ({ActiveHdrBandwidthKhz} kHz wide)" : "")
                 + (IsDuo ? $" (tuner {(_tuner == Native.TunerB ? 2 : 1)}, single-tuner mode)" : ""));
             _housekeeping = new Timer(_ => Housekeeping(), null, 100, 100);
         }
@@ -615,7 +621,9 @@ public sealed unsafe class SdrPlaySource : IIqSource
                 return;
             }
             if (!(centerHz > 0 && centerHz <= MaxRfHz) || centerHz == CenterHz) return;
-            bool farMove = Math.Abs(centerHz - CenterHz) >= 1e6;
+            // Into HDR mode or out of it: another way to the converter, with its own gain steps.
+            bool farMove = Math.Abs(centerHz - CenterHz) >= 1e6 || HdrAt(centerHz) != HdrAt(CenterHz);
+            if (HdrAt(centerHz) || HdrAt(CenterHz)) HdrChanged();
             CenterHz = centerHz;
             Ch->TunerParams.RfFreq.RfHz = centerHz;
             _retuneStart = Stopwatch.GetTimestamp();
@@ -899,6 +907,132 @@ public sealed unsafe class SdrPlaySource : IIqSource
                 reason = Update.Rsp2RfNotchControl;
                 break;
         }
+    }
+
+    // ---- HDR mode --------------------------------------------------------------------------------
+
+    /// <summary>HDR mode is used below this frequency, in Hz.</summary>
+    public const double HdrMaxHz = 2e6;
+
+    /// <summary>The widths HDR mode has, in kHz: what it passes around the frequency.</summary>
+    public static readonly IReadOnlyList<int> HdrBandwidthsKhz = [200, 500, 1200, 1700];
+
+    /// <summary>The highest LNA state in HDR mode: its own row of the gain tables, 0 to 60 dB.</summary>
+    internal const int HdrMaxLnaState = 21;
+
+    /// <summary>
+    /// The receiver has HDR mode and the driver gives it at any frequency below 2 MHz (known once started): an
+    /// RSPdx or RSPdx-R2 through simplersp. SDRplay's own API has it at ten fixed centre frequencies with a 6 MHz
+    /// ADC only, which a panadapter that follows the dial cannot keep to, so it is not used there.
+    /// </summary>
+    public bool HasHdr => HasHdrFor(_device.HwVer, RspDrivers.Current);
+
+    internal static bool HasHdrFor(byte hwVer, RspDriver driver) =>
+        hwVer is Native.HwRspDx or Native.HwRspDxR2 && driver == RspDriver.SimpleRsp;
+
+    /// <summary>
+    /// HDR mode below 2 MHz, on unless switched off: the antenna goes past the tuner, through a low pass and an
+    /// amplifier, straight to a converter. The LNA states are then HDR mode's own (0 to
+    /// <see cref="HdrMaxLnaState"/>) and the IF gain is a digital one. Switching it below 2 MHz starts the
+    /// stream anew inside the driver, as does tuning across 2 MHz with it on.
+    /// </summary>
+    public bool Hdr
+    {
+        get => _hdr;
+        set
+        {
+            lock (_gate)
+            {
+                if (value == _hdr) return;
+                bool was = HdrActive;
+                _hdr = value;
+                if (!_running || !HasHdr) return;
+                WriteHdr(_params);
+                // Below 2 MHz the driver starts the stream anew and marks its first block as it does a retune: what
+                // is on its way is the old one. Set before the call, as the block may come during it.
+                bool restarts = HdrActive != was;
+                if (restarts)
+                {
+                    HdrChanged();
+                    _retuneStart = Stopwatch.GetTimestamp();
+                    _retunePending = true;
+                }
+                if (Send(Update.None, UpdateExt1.RspDxHdrEnable, "HDR mode") != Err.Success)
+                {
+                    _hdr = !value;
+                    WriteHdr(_params);
+                    if (restarts) { _retunePending = false; _announceRetune = true; }
+                    return;
+                }
+                if (!restarts) return;                // above 2 MHz: kept for when the dial comes down
+                _auto.Reset(); _ifTrim.Reset();
+                if (!_autoGain) SetLna(Math.Min(_gainStep, MaxLnaState(CenterHz)));
+                else if (_activeStep > MaxLnaState(CenterHz)) SetLna(MaxLnaState(CenterHz));
+                Log($"HDR mode {(value ? "on" : "off")}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// What HDR mode passes around the frequency, in kHz: one of <see cref="HdrBandwidthsKhz"/>, or 0 for the
+    /// narrowest that covers the sample rate (<see cref="HdrBandwidthFor"/>). Anything else is taken as 0. With
+    /// a narrow one low down (the frequency plus half the width not over 500 kHz) the receiver uses its 500 kHz
+    /// low pass, which keeps medium wave off the converter.
+    /// </summary>
+    public int HdrBandwidthKhz
+    {
+        get => _hdrBwKhz;
+        set
+        {
+            lock (_gate)
+            {
+                int khz = HdrBandwidthsKhz.Contains(value) ? value : 0;
+                if (khz == _hdrBwKhz) return;
+                int was = ActiveHdrBandwidthKhz;
+                _hdrBwKhz = khz;
+                if (!_running || !HasHdr || ActiveHdrBandwidthKhz == was) return;
+                WriteHdr(_params);
+                if (HdrActive) HdrChanged();
+                Send(Update.None, UpdateExt1.RspDxHdrBw, "HDR width");
+                if (HdrActive) { _auto.Reset(); _ifTrim.Reset(); }     // what reaches the converter may have changed
+            }
+        }
+    }
+
+    /// <summary>The width HDR mode uses, in kHz: the one set, or the one for the sample rate.</summary>
+    public int ActiveHdrBandwidthKhz => _hdrBwKhz != 0 ? _hdrBwKhz : HdrBandwidthFor(SampleRateHz);
+
+    /// <summary>HDR mode is in use now: the receiver has it, it is on and the frequency is below 2 MHz.</summary>
+    public bool HdrActive => _running && HdrAt(CenterHz);
+
+    private bool HdrAt(double hz) => _hdr && HasHdr && hz < HdrMaxHz;
+
+    // In HDR mode the frequency and the width are the driver's software: after a change its filter fills again, and
+    // the samples it leaves out meanwhile show as a step in the sample numbers. Those are not samples the radio lost.
+    private const double HdrRefillMs = 300;
+    private long _hdrChangedAt;
+
+    private void HdrChanged() => Volatile.Write(ref _hdrChangedAt, Stopwatch.GetTimestamp());
+
+    private bool HdrRefilling => Volatile.Read(ref _hdrChangedAt) is var at and not 0
+        && Stopwatch.GetElapsedTime(at).TotalMilliseconds < HdrRefillMs;
+
+    /// <summary>The narrowest of HDR mode's widths that covers a sample rate, in kHz; its widest when none does.</summary>
+    internal static int HdrBandwidthFor(int sampleRateHz)
+    {
+        foreach (int khz in HdrBandwidthsKhz)
+            if (khz * 1000 >= sampleRateHz) return khz;
+        return HdrBandwidthsKhz[^1];
+    }
+
+    /// <summary>Puts HDR mode and its width into the radio's settings. With a driver or a model that does not
+    /// have it here, off.</summary>
+    internal void WriteHdr(DeviceParamsT* p)
+    {
+        if (_device.HwVer is not (Native.HwRspDx or Native.HwRspDxR2)) return;
+        p->DevParams->RspDxParams.HdrEnable = (byte)(_hdr && HasHdr ? 1 : 0);
+        var ch = _tuner == Native.TunerB ? p->RxChannelB : p->RxChannelA;
+        ch->RspDxTunerParams.HdrBw = HdrBandwidthsKhz.ToList().IndexOf(ActiveHdrBandwidthKhz);
     }
 
     public double Ppm
@@ -1192,7 +1326,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
         uint first = p->FirstSampleNum;
         if (_haveSampleNum && !reset && first != _nextSampleNum)
         {
-            dropped = SampleGap(_nextSampleNum, first);
+            dropped = HdrRefilling ? 0 : SampleGap(_nextSampleNum, first);
             if (dropped > 0)
             {
                 Interlocked.Add(ref _dropped, dropped);
@@ -1204,7 +1338,8 @@ public sealed unsafe class SdrPlaySource : IIqSource
 
         if (_retunePending)
         {
-            if (p->RfChanged == 0)
+            // A stream started anew (HDR mode switched) is the new one as well.
+            if (p->RfChanged == 0 && !reset)
             {
                 Interlocked.Add(ref _heldBack, n);  // still the old frequency
                 return;
@@ -1316,7 +1451,7 @@ public sealed unsafe class SdrPlaySource : IIqSource
         return best;
     }
 
-    private int MaxLnaState(double hz) => MaxLnaState(_device.HwVer, OnHiZ, hz);
+    private int MaxLnaState(double hz) => HdrAt(hz) ? HdrMaxLnaState : MaxLnaState(_device.HwVer, OnHiZ, hz);
 
     /// <summary>The highest LNA state at a frequency, from the gain tables of the API's specification
     /// (RSPdx as on Antenna A or B; <paramref name="hiZ"/>: an RSPduo on Tuner 1's Hi-Z input, whose
