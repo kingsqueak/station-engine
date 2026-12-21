@@ -16,10 +16,11 @@ public static class StationEngineCapabilitiesEndpoints
             Results.Ok(caps.Snapshot));
         // Orderly stop for the owning app: lets the host dispose its services,
         // so RadioService writes its last state instead of losing up to a
-        // second of changes to a kill. Loopback callers only.
+        // second of changes to a kill. Loopback callers only, and never a
+        // browser: the owning app sends no Origin header.
         endpoints.MapPost("/api/engine/shutdown", (HttpContext http, IHostApplicationLifetime lifetime) =>
         {
-            if (http.Connection.RemoteIpAddress is not { } ip || !System.Net.IPAddress.IsLoopback(ip))
+            if (!LocalRequestGuard.IsLoopbackRequest(http) || LocalRequestGuard.HasBrowserOrigin(http))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             lifetime.StopApplication();
             return Results.Accepted();

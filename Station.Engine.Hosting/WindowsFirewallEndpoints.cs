@@ -31,7 +31,9 @@ public static class WindowsFirewallEndpoints
         endpoints.MapPost("/api/system/windows-firewall/allow",
             async (HttpContext ctx, IWindowsFirewallService firewall, CancellationToken ct) =>
             {
-                if (!LocalRequestGuard.IsLocalRequest(ctx))
+                // No browser either: the app sends no Origin header, and a
+                // page must not be able to raise a UAC prompt.
+                if (!LocalRequestGuard.IsLocalRequest(ctx) || LocalRequestGuard.HasBrowserOrigin(ctx))
                 {
                     return Results.Json(
                         new

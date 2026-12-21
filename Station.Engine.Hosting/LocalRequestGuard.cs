@@ -20,6 +20,10 @@ internal static class LocalRequestGuard
         return IPAddress.IsLoopback(remote);
     }
 
+    /// <summary>True when the request carries an <c>Origin</c> header, which
+    /// only a browser page sends. For routes that are the owning app's alone.</summary>
+    public static bool HasBrowserOrigin(HttpContext ctx) => ctx.Request.Headers.Origin.Count > 0;
+
     public static bool IsLocalRequest(HttpContext ctx)
     {
         static IPAddress Normalize(IPAddress ip)

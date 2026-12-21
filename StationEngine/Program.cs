@@ -280,6 +280,13 @@ public partial class Program
                 "TCI and CAT retain their separately configured bind addresses " +
                 "(default loopback)");
         }
+        // First in the pipeline: a request with a foreign Host or Origin is
+        // refused before CORS, the routes or the /ws upgrade see it.
+        app.UseEngineRequestGuard(
+            lanMode: options.BindMode == StationEngineBindMode.Lan,
+            allowLanSameHost: ListenOnAllInterfaces(options.BindMode, options.LanHttpsPort),
+            allowLanHttpsSameHost: options.LanHttpsPort is not null,
+            tciPort: tciListener.IsActive ? tciPort : null);
         app.UseCors(CorsPolicyName);
         app.UseStationAccessTokenAuthorization(
             Environment.GetEnvironmentVariable(StationAccessTokenEnvironmentVariable),
