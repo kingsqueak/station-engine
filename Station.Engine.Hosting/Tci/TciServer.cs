@@ -218,6 +218,59 @@ public sealed class TciServer : IHostedService, IDisposable
         await Task.CompletedTask;
     }
 
+    private long _originRefusals;
+    private long _originRefusalLoggedAt = -10_000;
+
+    /// <summary>
+    /// A browser always sends Origin on a WebSocket handshake, and nothing else
+    /// stops a web page from opening ws://127.0.0.1:&lt;port&gt; and keying the
+    /// transmitter (CORS doesn't cover upgrades). Most TCI programs send none,
+    /// and those always pass.
+    /// <para>A connection from a private network address passes whatever its
+    /// Origin: TCI remote software, amplifiers and the like sit anywhere on
+    /// people's networks, and some send one (the RF2K-S and Python's
+    /// websocket-client send the server's own address, an Electron or web-based
+    /// remote sends its own). That leaves a browser on another machine of the
+    /// same network able to connect, when TCI listens beyond this computer.</para>
+    /// <para>From anywhere else, this computer's own browser above all, an
+    /// Origin passes only when it is this request's own host and port, and that
+    /// host is an IP address or localhost: a web page's Origin is the site it
+    /// came from, this port serves no pages, and a DNS name could be rebound to
+    /// this machine by the page that owns it.</para>
+    /// </summary>
+    public static bool OriginAllowed(HttpContext context)
+    {
+        var origins = context.Request.Headers.Origin;
+        if (origins.Count == 0) return true;
+        if (IsPrivateNetwork(context.Connection.RemoteIpAddress)) return true;
+        if (origins.Count != 1 || string.IsNullOrWhiteSpace(origins[0])) return false;
+        if (!LocalRequestGuard.IsSameOriginOrNoOrigin(context)) return false;
+        string host = context.Request.Host.Host;
+        return string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+            || System.Net.IPAddress.TryParse(host, out _);
+    }
+
+    /// <summary>RFC 1918 (10/8, 172.16/12, 192.168/16) and IPv4 link-local
+    /// (169.254/16), with IPv6's counterparts: unique local (fc00::/7) and
+    /// link-local (fe80::/10); and 100.64/10 (RFC 6598), where Tailscale and
+    /// other overlay networks put a station's own devices. Not loopback: that is where this computer's own
+    /// browser connects from.</summary>
+    public static bool IsPrivateNetwork(System.Net.IPAddress? address)
+    {
+        if (address is null) return false;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        if (System.Net.IPAddress.IsLoopback(address)) return false;
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            return address.IsIPv6UniqueLocal || address.IsIPv6LinkLocal;
+        if (address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false;
+        byte[] b = address.GetAddressBytes();
+        return b[0] == 10
+            || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+            || (b[0] == 192 && b[1] == 168)
+            || (b[0] == 169 && b[1] == 254)
+            || (b[0] == 100 && b[1] >= 64 && b[1] <= 127);
+    }
+
     /// <summary>
     /// Handle an incoming HTTP request on the TCI listener port. Upgrades to a
     /// WebSocket, registers a session, and runs it to completion. Invoked from
@@ -228,6 +281,21 @@ public sealed class TciServer : IHostedService, IDisposable
         if (!context.WebSockets.IsWebSocketRequest)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        if (!OriginAllowed(context))
+        {
+            // A refused client may retry several hundred times a second.
+            long now = Environment.TickCount64;
+            long refused = Interlocked.Increment(ref _originRefusals);
+            if (now - Interlocked.Read(ref _originRefusalLoggedAt) >= 10_000)
+            {
+                Interlocked.Exchange(ref _originRefusalLoggedAt, now);
+                _log.LogWarning("tci connection refused: it came from a web page (Origin {Origin}, from {Remote}); {Refused} refused so far",
+                    context.Request.Headers.Origin.ToString(), context.Connection.RemoteIpAddress, refused);
+            }
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }
 
