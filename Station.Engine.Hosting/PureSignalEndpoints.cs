@@ -73,10 +73,13 @@ public static class PureSignalEndpoints
             return Results.Ok(r.SetPsMonitor(req));
         });
 
-        endpoints.MapPost("/api/tx/ps/reset", (DspPipelineService pipe) =>
+        endpoints.MapPost("/api/tx/ps/reset", (PsResetRequest? req, DspPipelineService pipe) =>
         {
-            log.LogInformation("api.tx.ps.reset");
-            pipe.CurrentEngine?.ResetPs();
+            // SimpleHPSDR: holdMs keeps the correction off that long after
+            // key-down, for a two-tone test's reading without it.
+            int holdMs = req?.HoldMs ?? 0;
+            log.LogInformation("api.tx.ps.reset holdMs={Hold}", holdMs);
+            pipe.CurrentEngine?.ResetPs(holdMs);
             return Results.Ok(new { reset = true });
         });
 

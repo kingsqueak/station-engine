@@ -677,6 +677,7 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
     private long _psLastResetTicks;        // when calcc was last told to reset
     private bool _psLoadedWaitingForTx;    // a correction is loaded and no TX has run through it yet (_psLock)
     private bool _psSingle;
+    private readonly PsTestHold _psTestHold = new();   // PureSignal held off for a two-tone test (_psLock)
     private double _psHwPeak = 0.4072;   // P1 default; RadioService overrides at connect
     private double _psMoxDelaySec = 0.2;
     private double _psLoopDelaySec = 0.0;
@@ -5138,6 +5139,7 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
         {
             _psAuto = autoCal;
             _psSingle = singleCal;
+            _psTestHold.Cancel();
             int? txa;
             lock (_txaLock) txa = _txaChannelId;
             if (txa is not int id) return;
@@ -5211,6 +5213,7 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
         if (_disposed != 0) return;
         lock (_psLock)
         {
+            _psTestHold.Cancel();
             int? txa;
             lock (_txaLock) txa = _txaChannelId;
             if (txa is not int id)
@@ -5433,6 +5436,14 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
         // cost about 3 MB/s of garbage.
         lock (_psLock)
         {
+            if (_psTestHold.ShouldRelease(keyed, Environment.TickCount64))
+            {
+                // reset=1 again: calcc may not have taken the first one yet
+                // (unkeyed, its worker can be waiting for the TX channel).
+                NativeMethods.SetPSControl(id, 1, _psSingle ? 1 : 0, _psAuto && !_psSingle ? 1 : 0, 0);
+                Volatile.Write(ref _psLastResetTicks, System.Diagnostics.Stopwatch.GetTimestamp());
+                _log.LogInformation("wdsp.resetPs hold released keyed={Keyed}", keyed);
+            }
             // mox/solidmox args are ignored by psccF (calcc.c:846); SetPSMox
             // is the source of truth and is driven from SetMox above.
             NativeMethods.psccF(id, PsFeedbackBlockSize, txI, txQ, rxI, rxQ, 0, 0);
@@ -5629,7 +5640,9 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
             CalibrationAttempts: calibrationAttempts);
     }
 
-    public void ResetPs()
+    public void ResetPs() => ResetPs(0);
+
+    public void ResetPs(int holdMs)
     {
         if (_disposed != 0) return;
         int? txa;
@@ -5645,10 +5658,15 @@ public sealed partial class WdspDspEngine : IDspEngine, ITxAudioPluginHost
             int automode = (_psAuto && !_psSingle) ? 1 : 0;
             _psRestorePending = null;      // a reset means start from nothing
             _psLoadedWaitingForTx = false;
+            // Held for a two-tone test: with neither mode set calcc stays in
+            // LRESET, correction off, while the feedback keeps flowing.
+            // FeedPsFeedbackBlock releases it.
+            _psTestHold.Start(_psEnabled ? holdMs : 0, Environment.TickCount64);
+            if (_psTestHold.Active) mancal = automode = 0;
             NativeMethods.SetPSControl(id, 1, mancal, automode, 0);
                 Volatile.Write(ref _psLastResetTicks, System.Diagnostics.Stopwatch.GetTimestamp());
         }
-        _log.LogInformation("wdsp.resetPs auto={Auto} single={Single}", _psAuto, _psSingle);
+        _log.LogInformation("wdsp.resetPs auto={Auto} single={Single} holdMs={Hold}", _psAuto, _psSingle, holdMs);
     }
 
     public void SavePsCorrection(string path)

@@ -3087,6 +3087,8 @@ public sealed record PsAdvancedSetRequest(
     double? HwPeak = null);
 
 public sealed record PsSaveRequest(string Filename);
+/// <summary>Reset PureSignal; HoldMs keeps the correction off that long after the next key-down.</summary>
+public sealed record PsResetRequest(int HoldMs = 0);
 
 public sealed record PsRestoreRequest(string Filename);
 

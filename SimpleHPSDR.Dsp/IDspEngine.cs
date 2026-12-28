@@ -596,6 +596,11 @@ public interface IDspEngine : IDisposable
     /// after an aborted calibration or when changing radios.</summary>
     void ResetPs();
 
+    /// <summary>SimpleHPSDR: reset PS and keep the correction off for
+    /// <paramref name="holdMs"/> after the next key-down, so a two-tone test
+    /// can measure the transmitter without it. Ends by itself.</summary>
+    void ResetPs(int holdMs) => ResetPs();
+
     /// <summary>Save the current PS correction curve to disk (ints/spi must
     /// be 16/256 — WDSP refuses other shapes per Thetis PSForm.cs:865).
     /// </summary>
